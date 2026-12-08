@@ -10,6 +10,7 @@ DEPENDENCIES := $(TEST_DIR)/build/obj/src:$(H2O_DIR)/build/obj/src
 LIBDIRS := src::$(OBJ)/src:tests/lib::$(OBJ)/tests/lib:$(DEPENDENCIES)
 TESTS := $(sort $(wildcard tests/*-test.sps))
 BENCH_PORT ?= 18790
+PYTHON ?= python3
 
 CURL_SOURCE := vendor/curl
 CURL_BUILD := build/curl
@@ -21,7 +22,7 @@ CURL_LIBRARY := $(CURL_BUILD)/cmake/lib/libcurl.$(if $(filter Darwin,$(shell una
 OPENSSL_PREFIX := $(or $(if $(filter Darwin,$(shell uname -s)),$(wildcard $(shell brew --prefix openssl@3 2>/dev/null))),$(shell pkg-config --variable=prefix openssl 2>/dev/null))
 CURL_PROTOCOLS_OFF := DICT FILE FTP GOPHER IMAP IPFS LDAP LDAPS MQTT POP3 RTSP SMTP TELNET TFTP WEBSOCKETS
 CURL_CMAKE_OPTIONS = -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DBUILD_STATIC_LIBS=OFF \
-  -DBUILD_CURL_EXE=OFF -DBUILD_TESTING=OFF -DBUILD_EXAMPLES=OFF -DBUILD_LIBCURL_DOCS=OFF \
+  -DBUILD_CURL_EXE=ON -DBUILD_TESTING=OFF -DBUILD_EXAMPLES=OFF -DBUILD_LIBCURL_DOCS=OFF \
   -DBUILD_MISC_DOCS=OFF -DENABLE_CURL_MANUAL=OFF -DCURL_DISABLE_INSTALL=ON -DPICKY_COMPILER=OFF \
   -DCURL_USE_PKGCONFIG=ON -DCURL_USE_OPENSSL=ON $(if $(OPENSSL_PREFIX),-DOPENSSL_ROOT_DIR=$(OPENSSL_PREFIX)) \
   -DZLIB_ROOT=$(shell pkg-config --variable=prefix zlib) -DCURL_ZLIB=ON -DCURL_BROTLI=ON -DCURL_ZSTD=ON \
@@ -29,7 +30,7 @@ CURL_CMAKE_OPTIONS = -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DBUILD_S
   -DCURL_USE_LIBSSH2=OFF -DCURL_USE_LIBSSH=OFF -DCURL_USE_GSSAPI=OFF -DCURL_DISABLE_ALTSVC=ON \
   $(CURL_PROTOCOLS_OFF:%=-DCURL_DISABLE_%=ON)
 
-.PHONY: deps build curl test bench clean $(TESTS:%=run/%)
+.PHONY: deps build curl test differential bench clean $(TESTS:%=run/%)
 
 deps:
 	$(MAKE) -C $(TEST_DIR) SCHEME=$(SCHEME) CAP='$(CAP)' build
@@ -78,6 +79,14 @@ $(TESTS:%=run/%): run/%: build
 	status=$$?; cat $$err >&2; \
 	if [ $$status -ne 0 ] || [ -s $$err ]; then rm -f $$err; echo "FAIL $*" >&2; exit 1; fi; \
 	rm -f $$err
+
+# The curl program is configured with the library and built from the same
+# libcurl, so that a difference from it is the library's own.
+differential: build
+	@env -u MAKEFLAGS -u MAKELEVEL -u MFLAGS $(CAP) \
+	  cmake --build $(CURL_BUILD)/cmake --target curl --parallel $(CPUS)
+	SCHEME='$(SCHEME)' LIBDIRS='$(LIBDIRS)' CURL=$(CURL_BUILD)/cmake/src/curl \
+	  $(CAP) $(PYTHON) tests/differential/run.py
 
 # Each level runs in a process of its own, as optimize-level applies to the
 # libraries a process compiles.

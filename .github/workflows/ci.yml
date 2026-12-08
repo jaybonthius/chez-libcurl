@@ -45,3 +45,6 @@ jobs:
       - run: make -k test LEVEL=3
         working-directory: chez-libcurl
         timeout-minutes: 10
+      - run: make differential
+        working-directory: chez-libcurl
+        timeout-minutes: 10
