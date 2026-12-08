@@ -1,0 +1,47 @@
+name: ci
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-26, macos-26-intel]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: chez-libcurl
+          submodules: recursive
+      - uses: actions/checkout@v7
+        with:
+          repository: jaybonthius/chez-test
+          ref: 0b4c95f0722ae00eb52c41c71381aa067e06e546
+          path: chez-test
+      - uses: actions/checkout@v7
+        with:
+          repository: jaybonthius/chez-h2o
+          ref: 1effcbb1a94988abf86aa5e70811e40a26163a48
+          path: chez-h2o
+          submodules: recursive
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake pkg-config libssl-dev zlib1g-dev libbrotli-dev libzstd-dev
+      - if: runner.os == 'macOS'
+        run: brew install cmake pkgconf openssl@3 brotli zstd
+      - uses: jaybonthius/setup-chez-scheme@v1
+      - run: make deps build
+        working-directory: chez-libcurl
+      - run: make -k test
+        working-directory: chez-libcurl
+        timeout-minutes: 10
+      - run: make -k test LEVEL=3
+        working-directory: chez-libcurl
+        timeout-minutes: 10
