@@ -3,6 +3,7 @@ import os
 import socket
 import socketserver
 import ssl
+import struct
 import sys
 import threading
 import time
@@ -211,17 +212,25 @@ class Handler(BaseHTTPRequestHandler):
             "unknown-enc": b"HTTP/1.1 200 OK\r\nContent-Encoding: compress\r\nContent-Length: 10\r\n\r\n0123456789",
             "two-locations": b"HTTP/1.1 302 Found\r\nLocation: /echo\r\nLocation: /hello\r\nContent-Length: 0\r\n\r\n",
             "error-short": b"HTTP/1.1 500 Internal\r\nContent-Length: 100\r\n\r\n" + b"e" * 20,
-            "reset-after-head": b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n",
         }
+        if kind == "reset":
+            # A reset alone: one after a reply, or after the FIN a server's
+            # close sends first, reaches the client before or after it reads
+            # what came first, so that its failure would depend on timing.
+            self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            os.close(self.connection.detach())
+            return
         self.raw(replies[kind])
-        if kind == "reset-after-head":
-            self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, b"\x01\x00\x00\x00\x00\x00\x00\x00")
 
-    # Answers before reading the request's body.
+    # Answers before reading the request's body, then reads it to its end:
+    # a close with the body unread would reset the connection, and the
+    # client could lose the answer.
     def r_early(self, path, q):
         self.close_connection = True
         self.raw(b"HTTP/1.1 %d Early\r\nContent-Length: 6\r\nConnection: close\r\n\r\nearly\n"
                  % int(q.get("code", "413")))
+        while self.rfile.read1(65536):
+            pass
 
     # Reads the request's body chunk bytes every gap ms, so that a client's
     # sends outlast the system's buffers.

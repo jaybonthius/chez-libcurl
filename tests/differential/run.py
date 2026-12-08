@@ -173,7 +173,7 @@ def responses():
             out += both("head-%s-%s" % (target.replace("/", "_"), fail), url(target), method="HEAD",
                         fail_on_error=fail)
     for kind in ("short", "chunk-cut", "chunk-bad", "http09", "bad-status", "close-delimited", "bad-gzip",
-                 "unknown-enc", "error-short", "reset-after-head"):
+                 "unknown-enc", "error-short", "reset"):
         for fail in (False, True):
             for decompress in (True, False):
                 out += both("broken-%s-%s-%s" % (kind, fail, decompress), url("/broken/" + kind),
