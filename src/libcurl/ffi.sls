@@ -29,9 +29,7 @@
   (define curl-easy-init (foreign-procedure "curl_easy_init" () uptr))
   (define curl-easy-cleanup (foreign-procedure "curl_easy_cleanup" (uptr) void))
   (define curl-easy-strerror (foreign-procedure "curl_easy_strerror" (int) string))
-  ;; Unpausing can deliver buffered data to the write callback before it
-  ;; returns.
-  (define curl-easy-pause (foreign-procedure __collect_safe "curl_easy_pause" (uptr int) int))
+  (define curl-easy-pause (foreign-procedure "curl_easy_pause" (uptr int) int))
   (define curl-easy-nextheader
     (foreign-procedure "curl_easy_nextheader" (uptr unsigned-int int uptr) uptr))
 
@@ -69,10 +67,13 @@
   (define curl-multi-cleanup (foreign-procedure "curl_multi_cleanup" (uptr) int))
   (define curl-multi-add-handle (foreign-procedure "curl_multi_add_handle" (uptr uptr) int))
   (define curl-multi-remove-handle
-    (foreign-procedure __collect_safe "curl_multi_remove_handle" (uptr uptr) int))
+    (foreign-procedure "curl_multi_remove_handle" (uptr uptr) int))
+  ;; A TLS handshake or a large decompression keeps libcurl in C for a
+  ;; while, and a wait for the network for longer: other threads may collect
+  ;; meanwhile.
   (define curl-multi-perform (foreign-procedure __collect_safe "curl_multi_perform" (uptr uptr) int))
   (define curl-multi-poll
-    (foreign-procedure __collect_safe "curl_multi_poll" (uptr uptr unsigned int uptr) int))
+    (foreign-procedure __collect_safe "curl_multi_poll" (uptr uptr unsigned-int int uptr) int))
   (define curl-multi-wakeup (foreign-procedure "curl_multi_wakeup" (uptr) int))
   (define curl-multi-info-read (foreign-procedure "curl_multi_info_read" (uptr uptr) uptr))
 
