@@ -34,6 +34,14 @@
       (bytevector-copy! large from expected 0 1000000)
       (check (bytevector=? expected (http-response-body r))))))
 
+(test "resuming a download already complete"
+  (let ([r (http-request client "GET" (url "/files/large.bin") '() #f
+             (http-options [resume-from (bytevector-length large)] [fail-on-error #t]))])
+    (check-equal? 416 (http-response-status r)))
+  (check (http-status-error?
+           (guard (c [#t c])
+             (http-request client "GET" (url "/status/416") '() #f (http-options [fail-on-error #t]))))))
+
 (test "resuming from a server without ranges fails"
   (check (http-error?
            (guard (c [#t c])

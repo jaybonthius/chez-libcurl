@@ -40,23 +40,33 @@ deps:
 build: curl
 	$(CAP) $(SCHEME) -q --libdirs '$(DEPENDENCIES)' --script build.ss $(LEVEL) $(OBJ)
 
-# cmake decides what is stale in libcurl. Its make would otherwise join this
-# make's job server and warn.
+# cmake decides what is stale in libcurl, but a changed option needs a
+# fresh configuration: the cache keeps an option dropped from the list. Its
+# make would otherwise join this make's job server and warn.
 curl:
 	@mkdir -p $(CURL_BUILD)
-	@test -f $(CURL_BUILD)/cmake/CMakeCache.txt || \
+	@echo '$(CURL_CMAKE_OPTIONS)' > $(CURL_BUILD)/options.new
+	@cmp -s $(CURL_BUILD)/options.new $(CURL_BUILD)/options || { \
+	  rm -rf $(CURL_BUILD)/cmake; \
 	  $(CAP) cmake -S $(CURL_SOURCE) -B $(CURL_BUILD)/cmake \
 	    $(CURL_CMAKE_OPTIONS) > $(CURL_BUILD)/configure.log 2>&1 || \
-	  { cat $(CURL_BUILD)/configure.log; exit 1; }
+	  { cat $(CURL_BUILD)/configure.log; exit 1; }; \
+	  mv $(CURL_BUILD)/options.new $(CURL_BUILD)/options; }
 	@env -u MAKEFLAGS -u MAKELEVEL -u MFLAGS $(CAP) \
 	  cmake --build $(CURL_BUILD)/cmake --target libcurl_shared --parallel $(CPUS)
 	@$(MAKE) -s --no-print-directory build/gen/libcurl/layout.sls
 
 CPUS = $(shell nproc 2>/dev/null || sysctl -n hw.ncpu)
 
-build/gen/libcurl/layout.sls: src/libcurl/layout.c $(CURL_LIBRARY)
+# The names of libcurl's error codes are read from its header, as C has no
+# way to list an enumeration's members.
+$(CURL_BUILD)/codes.h: $(CURL_SOURCE)/include/curl/curl.h
+	awk '/^typedef enum \{/ { block = ""; inside = 1 } inside { block = block $$0 "\n" } /^\} CURLcode;/ { printf "%s", block; inside = 0 }' $< \
+	  | sed -n -E 's/^ *(CURLE_[A-Z0-9_]+).*/CODE(\1)/p' > $@.new && mv $@.new $@
+
+build/gen/libcurl/layout.sls: src/libcurl/layout.c $(CURL_BUILD)/codes.h $(CURL_LIBRARY)
 	@mkdir -p build/gen/libcurl
-	cc -std=c11 -I$(CURL_SOURCE)/include -DCURL_SHARED_OBJECT='"$(abspath $(CURL_LIBRARY))"' -o $(CURL_BUILD)/layout src/libcurl/layout.c
+	cc -std=c11 -I$(CURL_SOURCE)/include -I$(CURL_BUILD) -DCURL_SHARED_OBJECT='"$(abspath $(CURL_LIBRARY))"' -o $(CURL_BUILD)/layout src/libcurl/layout.c
 	$(CURL_BUILD)/layout > $@.new && mv $@.new $@
 
 test: $(TESTS:%=run/%)

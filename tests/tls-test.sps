@@ -17,6 +17,7 @@
 (test "a certificate from an authority not trusted is refused"
   (let ([c (guard (c [#t c]) (http-request client "GET" (origin-url base 'https "/hello")))])
     (check (http-error? c))
+    (check-equal? 'peer-failed-verification (http-error-code c))
     (check-equal? "SSL certificate OpenSSL verify result: unable to get local issuer certificate (20)"
       (condition-message c))))
 

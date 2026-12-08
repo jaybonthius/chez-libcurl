@@ -24,8 +24,6 @@
       (unless (eof-object? problems) (display problems (current-error-port)))
       lines)))
 
-;; A line is "protocol mode name=value ...", and the first field after the
-;; mode tells apart the two event runs.
 (define (parse line)
   (let ([words (let split ([chars (string->list line)] [word '()] [words '()])
                  (cond
@@ -49,8 +47,8 @@
     (map (lambda (mode) (cons 'http mode))
       '("latency-reused" "latency-reconnect" "big-whole" "big-stream" "events" "concurrent"))
     (map (lambda (mode) (cons 'https mode))
-      '("latency-reused" "latency-reconnect" "latency-fresh" "big-whole" "big-stream" "events"
-        "concurrent"))))
+      '("latency-reused" "latency-reconnect" "latency-handshake" "new-client" "big-whole"
+        "big-stream" "events" "concurrent"))))
 
 (define (measure level)
   (let ([rows (make-hashtable string-hash string=?)] [order '()])
@@ -83,10 +81,21 @@
 (unless (equal? (get-line server-out) "ready")
   (errorf 'bench "the server did not start: ~a" (get-string-all server-errors)))
 
+(system (format "mkdir -p ~a/www && printf 'hello, world\\n' > ~a/www/hello" directory directory))
+
+;; openssl's test server keeps no sessions with these flags, so that every
+;; handshake is a full one.
+(define-values (handshake-in handshake-out handshake-errors handshake-pid)
+  (open-process-ports
+    (format "cd ~a/www && exec openssl s_server -quiet -accept 127.0.0.1:~a -cert ~a/tests/tls/address.pem -key ~a/tests/tls/address-key.pem -no_cache -no_ticket -WWW"
+      directory (+ (string->number port) 3) (current-directory) (current-directory))
+    (buffer-mode block) (native-transcoder)))
+
 (define o2 (measure 2))
 (define o3 (measure 3))
 (close-port server-in)
 (get-string-all server-out)
+(system (format "kill ~a" handshake-pid))
 
 (printf "| measurement | optimize-level 2 | optimize-level 3 |\n|---|---|---|\n")
 (for-each

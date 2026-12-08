@@ -30,6 +30,11 @@
     (check-equal? "PUT" (http-response-header r "x-method"))
     (check-equal? (make-bytevector 0) (http-response-body r))))
 
+(test "a GET with a body"
+  (let ([r (http-request client "GET" (url "/echo") '() (string->utf8 "a body"))])
+    (check-equal? "GET" (http-response-header r "x-method"))
+    (check-equal? (string->utf8 "a body") (http-response-body r))))
+
 (test "HEAD"
   (let ([r (http-request client "HEAD" (url "/hello"))])
     (check-equal? 200 (http-response-status r))
@@ -64,6 +69,16 @@
          [r (http-request client "POST" (url "/echo") '() (open-bytevector-input-port data))])
     (check-equal? data (http-response-body r))))
 
+(test "a body from a port, with its length"
+  (let* ([data (make-bytevector 300000 7)]
+         [r (http-request client "PUT" (url "/echo") '(("Content-Length" . "300000"))
+              (open-bytevector-input-port data))])
+    (check-equal? data (http-response-body r)))
+  (check (http-error?
+           (guard (c [#t c])
+             (http-request client "PUT" (url "/echo") '(("content-length" . "10"))
+               (open-bytevector-input-port (make-bytevector 5 1)))))))
+
 (test "an HTTP error status returns normally unless asked to fail"
   (let ([r (http-request client "GET" (url "/status/404"))])
     (check-equal? 404 (http-response-status r))
@@ -82,6 +97,7 @@
 (test "a refused connection"
   (let ([c (guard (c [#t c]) (http-request client "GET" "http://127.0.0.1:1/"))])
     (check (http-error? c))
+    (check-equal? 'couldnt-connect (http-error-code c))
     (check (not (http-timeout? c)))
     (check (i/o-error? c))
     (check (message-condition? c))))
@@ -94,10 +110,30 @@
   (check-raises assertion-violation? (http-request client "GET" (url "/hello") '(("a" . "b\r\nc: d"))))
   (check-raises assertion-violation? (http-request client "POST" (url "/hello") '() "text"))
   (check-raises assertion-violation? (http-request client "HEAD" (url "/hello") '() (bytevector 1)))
+  (check-raises assertion-violation?
+    (http-request client "POST" (url "/hello") '(("content-length" . "1")) (bytevector 1)))
+  (check-raises assertion-violation?
+    (http-request client "POST" (url "/hello") '(("content-length" . "#x1"))
+      (open-bytevector-input-port (bytevector 1))))
+  (check-raises assertion-violation? (make-http-client 'options))
   (check-raises assertion-violation? (http-request client "GET" (url "/hello") '() #f 'options))
   (check-raises assertion-violation? (http-options [timeout 0]))
   (check-raises assertion-violation? (http-options [max-redirects -1]))
   (check-raises assertion-violation? (http-options [canceller #t])))
+
+(test "a client's options are its requests' defaults"
+  (let ([strict (make-http-client (http-options [fail-on-error #t] [max-redirects 0]))])
+    (check (http-status-error? (guard (c [#t c]) (http-request strict "GET" (url "/status/404")))))
+    (check-equal? 302 (http-response-status
+                        (guard (c [(http-status-error? c) (http-status-error-response c)])
+                          (http-request strict "GET" (url "/found")))))
+    (check-equal? 404
+      (http-response-status
+        (http-request strict "GET" (url "/status/404") '() #f (http-options [fail-on-error #f]))))
+    (check-equal? 200
+      (http-response-status
+        (http-request strict "GET" (url "/redirect/1") '() #f (http-options [max-redirects 5]))))
+    (http-client-close! strict)))
 
 (http-client-close! client)
 

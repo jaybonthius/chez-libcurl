@@ -6,9 +6,9 @@
 (define port (string->number (caddr arguments)))
 
 (define tls (http-options [ca-file "tests/tls/ca.pem"]))
+(define (new-client) (if secure? (make-http-client tls) (make-http-client)))
 (define base-url
   (if secure? (format "https://localhost:~a" (+ port 1)) (format "http://127.0.0.1:~a" port)))
-(define options (if secure? tls (http-options)))
 
 (define clock-gettime (foreign-procedure "clock_gettime" (int u8*) int))
 (define clock-monotonic (if (memq (machine-type) '(ta6osx tarm64osx a6osx arm64osx)) 6 1))
@@ -47,28 +47,28 @@
 
 (define (latency client n url headers)
   (do ([i 0 (fx+ i 1)]) ((fx= i (quotient n 10)))
-    (check-ok (http-request client "GET" url headers #f options)))
+    (check-ok (http-request client "GET" url headers #f #f)))
   (let loop ([i 0] [samples '()])
     (if (fx= i n)
         (report (format "median-us=~a" (us (percentile samples .5)))
           (format "p99-us=~a" (us (percentile samples .99))))
         (let* ([start (monotonic-ns)]
-               [r (http-request client "GET" url headers #f options)]
+               [r (http-request client "GET" url headers #f #f)]
                [end (monotonic-ns)])
           (check-ok r)
           (loop (fx+ i 1) (cons (- end start) samples))))))
 
-;; A client of its own for each request, so that each TLS handshake is a
-;; full one: a client keeps the sessions its connections resumed.
-(define (fresh-handshakes n)
+;; The first request of a client runs on the client's new thread, whose
+;; first TLS handshake costs more than later ones.
+(define (new-clients n)
   (let ([url (format "https://127.0.0.1:~a/hello" (+ port 2))])
     (let loop ([i 0] [samples '()])
       (if (fx= i n)
           (report (format "median-us=~a" (us (percentile samples .5)))
             (format "p99-us=~a" (us (percentile samples .99))))
-          (let* ([client (make-http-client)]
+          (let* ([client (make-http-client tls)]
                  [start (monotonic-ns)]
-                 [r (http-request client "GET" url '() #f tls)]
+                 [r (http-request client "GET" url)]
                  [end (monotonic-ns)])
             (http-client-close! client)
             (check-ok r)
@@ -86,8 +86,8 @@
               (format "rss-mb=~a" (resident-mb))))
           (let* ([start (monotonic-ns)]
                  [bytes (if whole?
-                            (bytevector-length (http-response-body (http-request client "GET" url '() #f options)))
-                            (call-with-http-response client "GET" url '() #f options
+                            (bytevector-length (http-response-body (http-request client "GET" url '() #f #f)))
+                            (call-with-http-response client "GET" url '() #f #f
                               (lambda (r port)
                                 (let count ([total 0])
                                   (let ([n (get-bytevector-some! port buffer 0 65536)])
@@ -111,7 +111,7 @@
 (define (events client n gap)
   (let ([url (format "~a/events?n=~a&gap=~a" base-url n gap)] [buffer (make-bytevector 65536)])
     (let ([start (monotonic-ns)])
-      (call-with-http-response client "GET" url '() #f options
+      (call-with-http-response client "GET" url '() #f #f
         (lambda (r port)
           (let loop ([first #f] [pieces 0] [count 0] [delays '()] [pending ""])
             (let ([k (get-bytevector-some! port buffer 0 65536)])
@@ -129,26 +129,31 @@
                       (loop (or first (- now start)) (+ pieces 1) (+ count (length times))
                         (append (map (lambda (t) (- now t)) times) delays) rest)))))))))))
 
-;; Each of n threads makes one request a round; a round's time runs from
-;; their release to the last answer.
+;; The threads wait for the first round before it is timed, so that it
+;; measures opening the connections, not starting the threads.
 (define (concurrent client n rounds)
   (let ([url (string-append base-url "/hello")] [mutex (make-mutex)] [started (make-condition)]
-        [finished (make-condition)] [round 0] [done 0])
+        [finished (make-condition)] [round 0] [done 0] [waiting 0])
     (for-each
       (lambda (i)
         (fork-thread
           (lambda ()
             (let loop ([seen 0])
               (let ([r (with-mutex mutex
+                         (when (= seen 0)
+                           (set! waiting (+ waiting 1))
+                           (condition-signal finished))
                          (let wait () (when (= round seen) (condition-wait started mutex) (wait)))
                          round)])
                 (unless (< r 0)
-                  (check-ok (http-request client "GET" url '() #f options))
+                  (check-ok (http-request client "GET" url '() #f #f))
                   (with-mutex mutex
                     (set! done (+ done 1))
                     (when (= done n) (condition-signal finished)))
                   (loop r)))))))
       (iota n))
+    (with-mutex mutex
+      (let wait () (when (< waiting n) (condition-wait finished mutex) (wait))))
     (let loop ([i 0] [samples '()])
       (if (fx= i rounds)
           (begin
@@ -165,16 +170,19 @@
               (let wait () (when (< done n) (condition-wait finished mutex) (wait))))
             (loop (fx+ i 1) (cons (- (monotonic-ns) start) samples)))))))
 
-;; Compiling the program leaves garbage whose first collection would land
+;; Loading the libraries leaves garbage whose first collection would land
 ;; in a measured request.
 (collect (collect-maximum-generation))
 
-(let ([client (make-http-client)])
+(let ([client (new-client)])
   (cond
     [(string=? mode "latency-reused") (latency client 2000 (string-append base-url "/hello") '())]
     [(string=? mode "latency-reconnect")
      (latency client 500 (string-append base-url "/hello") '(("connection" . "close")))]
-    [(string=? mode "latency-fresh") (fresh-handshakes 500)]
+    ;; A server that keeps no sessions makes every handshake a full one.
+    [(string=? mode "latency-handshake")
+     (latency client 500 (format "https://127.0.0.1:~a/hello" (+ port 3)) '())]
+    [(string=? mode "new-client") (new-clients 500)]
     [(string=? mode "big-whole") (big client #t)]
     [(string=? mode "big-stream") (big client #f)]
     [(string=? mode "events") (events client 1000 1000) (events client 10000 0)]

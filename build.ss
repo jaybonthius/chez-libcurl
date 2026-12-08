@@ -1,6 +1,3 @@
-;;; Warnings fail the build: Chez reports wrong argument counts only as
-;;; warnings.
-
 (unless (and (threaded?)
              (let-values ([(major minor patch) (scheme-version-number)])
                (or (> major 10) (and (= major 10) (or (> minor 4) (and (= minor 4) (>= patch 1)))))))
@@ -55,8 +52,9 @@
 (compile-library-handler (lambda (src obj) (compiling src obj compile-library)))
 (compile-program-handler (lambda (src obj) (compiling src obj compile-program)))
 
-;; A guard would stop the compile at the first warning; returning from the
-;; handler lets it continue and report every warning.
+;; Chez reports wrong argument counts only as warnings, so warnings fail
+;; the build. A guard would stop the compile at the first warning; returning
+;; from the handler lets it continue and report every warning.
 (define (with-warnings-as-errors thunk)
   (guard (c [#t (report c)])
     (with-exception-handler

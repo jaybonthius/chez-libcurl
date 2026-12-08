@@ -1,3 +1,5 @@
+#include <ctype.h>
+#include <dlfcn.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <curl/curl.h>
@@ -6,49 +8,54 @@
 _Static_assert(sizeof(long) == 8, "long");
 _Static_assert(sizeof(curl_off_t) == 8, "curl_off_t");
 
-#define CONSTANT(name, value) printf("    (define %s %lld)\n", name, (long long)(value))
+static const char *names[100];
+static char definitions[32768];
+static size_t count, used;
+
+static void define(const char *name, const char *format, long long value)
+{
+    names[count++] = name;
+    used += (size_t)snprintf(definitions + used, sizeof definitions - used,
+                             "    (define %s ", name);
+    used += (size_t)snprintf(definitions + used, sizeof definitions - used, format, value);
+    used += (size_t)snprintf(definitions + used, sizeof definitions - used, ")\n");
+}
+
+#define CONSTANT(name, value) define(name, "%lld", (long long)(value))
 /* The binding reads each field with a fixed width; the assertion stops the
    build when libcurl changes a field's width. */
 #define FIELD(name, type, member, width)                                       \
     do {                                                                       \
         _Static_assert(sizeof(((type *)0)->member) == (width), name);          \
-        printf("    (define %s %zu)\n", name, offsetof(type, member));         \
+        CONSTANT(name, offsetof(type, member));                                \
     } while (0)
 
-static const char *names[] = {
-    "curl-shared-object", "curl-version-number", "curlversion-now",
-    "curl-global-default",
-    "curle-ok", "curle-operation-timedout",
-    "curl-error-size",
-    "curlm-ok", "curlmsg-done",
-    "curl-writefunc-pause", "curl-writefunc-error", "curl-readfunc-pause", "curl-readfunc-abort",
-    "curlpause-recv", "curlpause-send",
-    "curlopt-url", "curlopt-nosignal", "curlopt-errorbuffer",
-    "curlopt-writefunction", "curlopt-writedata", "curlopt-readfunction", "curlopt-readdata",
-    "curlopt-httpheader", "curlopt-customrequest", "curlopt-nobody", "curlopt-post",
-    "curlopt-postfieldsize-large", "curlopt-copypostfields",
-    "curlopt-followlocation", "curlfollow-obeycode", "curlopt-maxredirs",
-    "curlopt-connecttimeout-ms", "curlopt-timeout-ms", "curlopt-resume-from-large",
-    "curlopt-accept-encoding",
-    "curlopt-cainfo", "curlopt-capath", "curlopt-cookiefile",
-    "curlopt-buffersize",
-    "curlinfo-response-code", "curlinfo-effective-url", "curlinfo-content-length-download-t",
-    "curlh-header",
-    "curlmsg-msg", "curlmsg-easy-handle", "curlmsg-result",
-    "curl-header-name", "curl-header-value",
-    "version-info-version-num",
-};
+static const char *error_names[CURL_LAST];
+
+static void define_error_names(void)
+{
+#define CODE(c) error_names[c] = #c;
+#include "codes.h"
+#undef CODE
+    names[count++] = "curl-error-names";
+    used += (size_t)snprintf(definitions + used, sizeof definitions - used,
+                             "    (define curl-error-names '#(");
+    for (int i = 0; i != CURL_LAST; ++i) {
+        if (i != 0)
+            definitions[used++] = ' ';
+        for (const char *c = error_names[i] + 6; *c; ++c)
+            definitions[used++] = *c == '_' ? '-' : (char)tolower((unsigned char)*c);
+    }
+    used += (size_t)snprintf(definitions + used, sizeof definitions - used, "))\n");
+}
 
 int main(void)
 {
-    printf("(library (libcurl layout)\n  (export");
-    for (size_t i = 0; i != sizeof(names) / sizeof(names[0]); ++i)
-        printf("%s%s", i % 4 == 0 ? "\n    " : " ", names[i]);
-    printf(")\n  (import (chezscheme))\n");
-
-    printf("    (define curl-shared-object \"%s\")\n", CURL_SHARED_OBJECT);
-    CONSTANT("curl-version-number", LIBCURL_VERSION_NUM);
-    CONSTANT("curlversion-now", CURLVERSION_NOW);
+    names[count++] = "curl-shared-object";
+    used += (size_t)snprintf(definitions, sizeof definitions,
+                             "    (define curl-shared-object \"%s\")\n", CURL_SHARED_OBJECT);
+    CONSTANT("rtld-now", RTLD_NOW);
+    CONSTANT("rtld-local", RTLD_LOCAL);
     CONSTANT("curl-global-default", CURL_GLOBAL_DEFAULT);
 
     CONSTANT("curle-ok", CURLE_OK);
@@ -56,6 +63,7 @@ int main(void)
     CONSTANT("curl-error-size", CURL_ERROR_SIZE);
     CONSTANT("curlm-ok", CURLM_OK);
     CONSTANT("curlmsg-done", CURLMSG_DONE);
+    CONSTANT("curlmopt-quick-exit", CURLMOPT_QUICK_EXIT);
     CONSTANT("curl-writefunc-pause", CURL_WRITEFUNC_PAUSE);
     CONSTANT("curl-writefunc-error", CURL_WRITEFUNC_ERROR);
     CONSTANT("curl-readfunc-pause", CURL_READFUNC_PAUSE);
@@ -70,6 +78,8 @@ int main(void)
     CONSTANT("curlopt-writedata", CURLOPT_WRITEDATA);
     CONSTANT("curlopt-readfunction", CURLOPT_READFUNCTION);
     CONSTANT("curlopt-readdata", CURLOPT_READDATA);
+    CONSTANT("curlopt-headerfunction", CURLOPT_HEADERFUNCTION);
+    CONSTANT("curlopt-headerdata", CURLOPT_HEADERDATA);
     CONSTANT("curlopt-httpheader", CURLOPT_HTTPHEADER);
     CONSTANT("curlopt-customrequest", CURLOPT_CUSTOMREQUEST);
     CONSTANT("curlopt-nobody", CURLOPT_NOBODY);
@@ -86,11 +96,13 @@ int main(void)
     CONSTANT("curlopt-cainfo", CURLOPT_CAINFO);
     CONSTANT("curlopt-capath", CURLOPT_CAPATH);
     CONSTANT("curlopt-cookiefile", CURLOPT_COOKIEFILE);
+    CONSTANT("curlopt-suppress-connect-headers", CURLOPT_SUPPRESS_CONNECT_HEADERS);
     CONSTANT("curlopt-buffersize", CURLOPT_BUFFERSIZE);
     CONSTANT("curlinfo-response-code", CURLINFO_RESPONSE_CODE);
     CONSTANT("curlinfo-effective-url", CURLINFO_EFFECTIVE_URL);
     CONSTANT("curlinfo-content-length-download-t", CURLINFO_CONTENT_LENGTH_DOWNLOAD_T);
     CONSTANT("curlh-header", CURLH_HEADER);
+    CONSTANT("curlhe-ok", CURLHE_OK);
 
     _Static_assert(sizeof(CURLMSG) == 4, "CURLMSG");
     _Static_assert(sizeof(CURLcode) == 4, "CURLcode");
@@ -99,8 +111,11 @@ int main(void)
     FIELD("curlmsg-result", CURLMsg, data.result, 4);
     FIELD("curl-header-name", struct curl_header, name, 8);
     FIELD("curl-header-value", struct curl_header, value, 8);
-    FIELD("version-info-version-num", curl_version_info_data, version_num, 4);
+    define_error_names();
 
-    printf("  )\n");
+    printf("(library (libcurl layout)\n  (export");
+    for (size_t i = 0; i != count; ++i)
+        printf("%s%s", i % 4 == 0 ? "\n    " : " ", names[i]);
+    printf(")\n  (import (chezscheme))\n%s  )\n", definitions);
     return 0;
 }

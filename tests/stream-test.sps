@@ -9,6 +9,23 @@
   (let ([bytes (get-bytevector-all port)])
     (if (eof-object? bytes) (make-bytevector 0) bytes)))
 
+(test "the receiver runs when the head arrives, before the body"
+  (let ([start (now-ms)])
+    (check-equal? "data: late\n\n"
+      (call-with-http-response client "GET" (url "/late?ms=1000")
+        (lambda (response port)
+          (check-equal? 200 (http-response-status response))
+          (check-equal? "text/event-stream" (http-response-header response "content-type"))
+          (check (< (- (now-ms) start) 500))
+          (utf8->string (get-bytevector-all port)))))))
+
+(test "the receiver gets the head after redirects"
+  (call-with-http-response client "GET" (url "/redirect-late")
+    (lambda (response port)
+      (check-equal? 200 (http-response-status response))
+      (check-equal? (url "/late?ms=500") (http-response-url response))
+      (check-equal? "data: late\n\n" (utf8->string (get-bytevector-all port))))))
+
 (test "the receiver gets the head and a port over the body"
   (check-equal? '(200 "text/plain" "hello, world\n" #f)
     (call-with-http-response client "GET" (url "/hello")
@@ -80,6 +97,7 @@
                    'not-cancelled)))])
       (check (http-cancelled? c))
       (check (http-error? c))
+      (check-equal? #f (http-error-code c))
       (check-equal? (url "/hang") (http-error-url c)))))
 
 (test "cancelling a whole-body request, and a canceller already used"
@@ -96,12 +114,20 @@
                (http-request client "GET" (url "/hello") '() #f
                  (http-options [canceller canceller])))))))
 
-(test "fail-on-error raises before the receiver runs"
+(test "fail-on-error raises before the receiver runs, with the body"
   (check (http-status-error?
            (guard (c [#t c])
              (call-with-http-response client "GET" (url "/status/500") '() #f
                (http-options [fail-on-error #t])
-               (lambda (r p) 'received))))))
+               (lambda (r p) 'received)))))
+  (let ([c (guard (c [#t c])
+             (call-with-http-response client "GET" (url "/late-error") '() #f
+               (http-options [fail-on-error #t])
+               (lambda (r p) 'received)))])
+    (check (http-status-error? c))
+    (check-equal? 529 (http-response-status (http-status-error-response c)))
+    (check-equal? "{\"error\": \"overloaded\"}"
+      (utf8->string (http-response-body (http-status-error-response c))))))
 
 (test "a failed connection raises before the receiver runs"
   (check (http-error?

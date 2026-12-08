@@ -19,6 +19,7 @@
                               (http-options [timeout 200]))))))])
       (check (http-timeout? c))
       (check (http-error? c))
+      (check-equal? 'operation-timedout (http-error-code c))
       (check-equal? (url "/slow?ms=3000") (http-error-url c))
       (check (< ms 2000)))))
 
@@ -30,6 +31,33 @@
                  (get-bytevector-some port)
                  'not-timed-out)))])
     (check (http-timeout? c))))
+
+(test "an idle timeout"
+  (let* ([c #f]
+         [ms (elapsed-ms
+               (lambda ()
+                 (set! c (guard (c [#t c])
+                           (call-with-http-response client "GET" (url "/hang") '() #f
+                             (http-options [idle-timeout 1000])
+                             (lambda (r port)
+                               (get-bytevector-n port 13)
+                               (get-bytevector-some port)))))))])
+    (check (http-timeout? c))
+    (check-equal? #f (http-error-code c))
+    (check-equal? "no data for 1000 ms" (condition-message c))
+    (check (< 900 ms 2000)))
+  (check-equal? 5
+    (length
+      (call-with-http-response client "GET" (url "/events?n=5&gap=300") '() #f
+        (http-options [idle-timeout 1000])
+        (lambda (r port)
+          (let ([text (transcoded-port port (make-transcoder (utf-8-codec) (eol-style lf)))])
+            (let loop ([events '()])
+              (let ([line (get-line text)])
+                (cond
+                  [(eof-object? line) events]
+                  [(string=? line "") (loop events)]
+                  [else (loop (cons line events))])))))))))
 
 (test "a request within its timeout"
   (check-equal? 200

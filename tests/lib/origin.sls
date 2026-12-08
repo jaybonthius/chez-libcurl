@@ -90,6 +90,24 @@
       (stream-send! stream "data: first\n\n")
       (stream-response 200 '(("content-type" . "text/event-stream")) stream)))
 
+  (define (late request)
+    (let ([stream (make-stream)])
+      (fork-thread
+        (lambda ()
+          (sleep-ms (query-number request "ms" 1000))
+          (stream-send! stream "data: late\n\n")
+          (stream-close! stream)))
+      (stream-response 200 '(("content-type" . "text/event-stream")) stream)))
+
+  (define (late-error request)
+    (let ([stream (make-stream)])
+      (fork-thread
+        (lambda ()
+          (sleep-ms 200)
+          (stream-send! stream "{\"error\": \"overloaded\"}")
+          (stream-close! stream)))
+      (stream-response 529 '(("content-type" . "application/json")) stream)))
+
   (define (slow request)
     (sleep-ms (query-number request "ms" 1000))
     (response 200 '() "slow\n"))
@@ -125,6 +143,9 @@
                       (route "/events" (loop-handler events))
                       (route "/hang" (loop-handler hang))
                       (route "/slow" (handler slow))
+                      (route "/late-error" (loop-handler late-error))
+                      (route "/late" (loop-handler late))
+                      (route "/redirect-late" (loop-handler (lambda (r) (response 302 '(("location" . "/late?ms=500")) ""))))
                       (route "/no-range" (loop-handler no-range))
                       (route "/gzip" (loop-handler text) (compress (encodings gzip)))
                       (route "/br" (loop-handler text) (compress (encodings br)))
