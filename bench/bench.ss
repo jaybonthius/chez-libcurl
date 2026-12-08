@@ -77,7 +77,7 @@
 
 (define-values (server-in server-out server-errors server-pid)
   (open-process-ports
-    (format "exec ~a --libdirs '~a' --program build/o2/bench/server.so ~a ~a/files"
+    (format "exec ~a --libdirs '~a' --program build/o2/tests/server.so ~a ~a/files"
       scheme (libdirs 2) port directory)
     (buffer-mode block) (native-transcoder)))
 (unless (equal? (get-line server-out) "ready")

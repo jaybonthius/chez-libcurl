@@ -1,5 +1,5 @@
 (library (origin)
-  (export start-origin origin-stop! origin-url scratch-directory compressible-text sleep-ms now-ms)
+  (export start-origin origin-stop! start-server-process server-process-stop! origin-url scratch-directory compressible-text sleep-ms now-ms)
   (import (chezscheme) (h2o))
 
   (define (origin-url base kind path)
@@ -131,4 +131,21 @@
                       (route "/zstd" (loop-handler text) (compress (encodings zstd)))
                       (route "/files" (files (string-append scratch-directory "/files")))))))))
 
-  (define (origin-stop! server) (server-stop! server)))
+  (define (origin-stop! server) (server-stop! server))
+
+  ;; A server in another process answers several times faster than one
+  ;; sharing the client's process, which some faults need to show.
+  (define (start-server-process base)
+    (let-values ([(to from errors pid)
+                  (open-process-ports
+                    (format "exec ~a ~a ~a/files" (getenv "SERVER") base scratch-directory)
+                    (buffer-mode block) (native-transcoder))])
+      (unless (equal? (get-line from) "ready")
+        (errorf 'start-server-process "the server did not start: ~a" (get-string-all errors)))
+      (list to from errors)))
+
+  (define (server-process-stop! ports)
+    (close-port (car ports))
+    (get-string-all (cadr ports))
+    (close-port (cadr ports))
+    (close-port (caddr ports))))

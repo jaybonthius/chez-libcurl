@@ -59,13 +59,12 @@ build/gen/libcurl/layout.sls: src/libcurl/layout.c $(CURL_LIBRARY)
 	cc -std=c11 -I$(CURL_SOURCE)/include -DCURL_SHARED_OBJECT='"$(abspath $(CURL_LIBRARY))"' -o $(CURL_BUILD)/layout src/libcurl/layout.c
 	$(CURL_BUILD)/layout > $@.new && mv $@.new $@
 
-# One process per test file. A file fails when it exits non-zero or writes
-# to standard error.
 test: $(TESTS:%=run/%)
 
 $(TESTS:%=run/%): run/%: build
 	@err=$$(mktemp); \
-	$(CAP) $(SCHEME) --libdirs '$(LIBDIRS)' --program ./$(OBJ)/$(*:.sps=.so) 2> $$err; \
+	SERVER="$(SCHEME) --libdirs '$(LIBDIRS)' --program $(OBJ)/tests/server.so" \
+	  $(CAP) $(SCHEME) --libdirs '$(LIBDIRS)' --program ./$(OBJ)/$(*:.sps=.so) 2> $$err; \
 	status=$$?; cat $$err >&2; \
 	if [ $$status -ne 0 ] || [ -s $$err ]; then rm -f $$err; echo "FAIL $*" >&2; exit 1; fi; \
 	rm -f $$err

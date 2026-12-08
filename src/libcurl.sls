@@ -171,16 +171,23 @@
           (wait)))))
 
   ;; The work list is taken whole, so a wake is sent only when it becomes
-  ;; non-empty.
-  (define (post! client thunk)
-    (with-mutex (http-client-mutex client)
-      (and (eq? (http-client-state client) 'open)
-           (begin
-             (http-client-work-set! client (cons thunk (http-client-work client)))
-             (unless (http-client-wake-sent? client)
-               (http-client-wake-sent?-set! client #t)
-               (curl-multi-wakeup (http-client-multi client)))
-             #t))))
+  ;; non-empty. The mutex is taken with interrupts enabled: a thread waiting
+  ;; for a mutex with interrupts disabled stays active, so a collection
+  ;; would wait for it while the mutex's holder waits for the collection.
+  (define post!
+    (case-lambda
+      [(client thunk) (post! client thunk void)]
+      [(client thunk posted!)
+       (with-mutex (http-client-mutex client)
+         (with-interrupts-disabled
+           (and (eq? (http-client-state client) 'open)
+                (begin
+                  (http-client-work-set! client (cons thunk (http-client-work client)))
+                  (posted!)
+                  (unless (http-client-wake-sent? client)
+                    (http-client-wake-sent?-set! client #t)
+                    (curl-multi-wakeup (http-client-multi client)))
+                  #t))))]))
 
   (define (run-posted! client)
     (for-each (lambda (thunk) (thunk))
@@ -284,9 +291,8 @@
   ;; Whether the loop thread owns the handle decides who frees it, so a stop
   ;; must not fall between the hand-off and its recording.
   (define (start! t)
-    (unless (with-interrupts-disabled
-              (and (post! (transfer-client t) (lambda () (add! t)))
-                   (begin (transfer-handed-off?-set! t #t) #t)))
+    (unless (post! (transfer-client t) (lambda () (add! t))
+              (lambda () (transfer-handed-off?-set! t #t)))
       (assertion-violation (transfer-who t) "the client is closed")))
 
   (define (cancel-transfer! t condition)
