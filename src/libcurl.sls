@@ -248,14 +248,15 @@
              (condition-broadcast (transfer-condition t))
              #t))))
 
-  ;; Runs on the loop thread.
+  ;; Runs on the loop thread. The caller is woken before the handle is
+  ;; freed, which it no longer needs.
   (define (end! t outcome)
     (let ([transfers (http-client-transfers (transfer-client t))])
       (when (hashtable-contains? transfers (transfer-easy t))
         (hashtable-delete! transfers (transfer-easy t))
+        (settle! t outcome)
         (curl-multi-remove-handle (http-client-multi (transfer-client t)) (transfer-easy t))
-        (release! t)
-        (settle! t outcome))))
+        (release! t))))
 
   (define (release! t)
     (curl-easy-cleanup (transfer-easy t))
@@ -590,6 +591,9 @@
           [posting? (or body (member method '("POST" "PUT" "PATCH")))])
       (option! curlopt-url url)
       (option! curlopt-nosignal 1)
+      ;; Pieces of 64 KB, against libcurl's 16 KB, make a quarter of the
+      ;; hand-offs to a thread reading a stream.
+      (option! curlopt-buffersize (* 64 1024))
       (set-pointer! curlopt-errorbuffer (transfer-error-buffer t))
       (set-pointer! curlopt-writefunction (http-client-write-entry client))
       (set-pointer! curlopt-writedata easy)

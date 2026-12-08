@@ -75,7 +75,7 @@ $(TESTS:%=run/%): run/%: build
 bench:
 	$(MAKE) build LEVEL=2
 	$(MAKE) build LEVEL=3
-	$(CAP) bench/run.sh '$(SCHEME)' '$(DEPENDENCIES)' $(BENCH_PORT)
+	$(CAP) $(SCHEME) -q --script bench/bench.ss '$(SCHEME)' '$(DEPENDENCIES)' $(BENCH_PORT)
 
 clean:
 	rm -rf build
