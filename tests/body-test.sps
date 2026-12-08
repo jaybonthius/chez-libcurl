@@ -42,6 +42,20 @@
            (guard (c [#t c])
              (http-request client "GET" (url "/status/416") '() #f (http-options [fail-on-error #t]))))))
 
+(test "an error status answering a resume is the failure with fail-on-error, whole or streamed"
+  (define (failure thunk) (guard (c [#t c]) (thunk)))
+  (for-each
+    (lambda (c)
+      (check (http-status-error? c))
+      (check-equal? 404 (and (http-status-error? c) (http-response-status (http-status-error-response c)))))
+    (list (failure (lambda ()
+                     (http-request client "GET" (url "/files/missing.bin") '() #f
+                       (http-options [resume-from 5] [fail-on-error #t]))))
+          (failure (lambda ()
+                     (call-with-http-response client "GET" (url "/files/missing.bin") '() #f
+                       (http-options [resume-from 5] [fail-on-error #t])
+                       (lambda (r p) 'received)))))))
+
 (test "resuming from a server without ranges fails"
   (check (http-error?
            (guard (c [#t c])

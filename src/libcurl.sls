@@ -341,11 +341,31 @@
                 [code (foreign-ref 'int message curlmsg-result)])
             (when t
               (cond
-                [(not (= code curle-ok))
-                 (end! t (or (transfer-callback-failure t) (curl-failure t code)))]
+                [(not (= code curle-ok)) (end! t (transfer-failure t code))]
                 [(streaming? t) (deliver-head! t) (end! t 'done)]
                 [else (hand-back! t)]))))
         (complete-finished! client count))))
+
+  ;; libcurl can end a transfer between an error status's head and its
+  ;; body, as its range check does when an error answers a resume; with
+  ;; fail-on-error the status is the failure, as curl --fail reports it. A
+  ;; stream's caller has the head, and reads what body came itself.
+  (define (transfer-failure t code)
+    (or (transfer-callback-failure t)
+        (and (not (streaming? t))
+             (let ([head (response-head t)])
+               (and (failed-status? t (http-response-status head))
+                    (status-failure t
+                      (make-http-response (http-response-status head) (http-response-headers head)
+                        (received-body (transfer-download t)) (http-response-url head))))))
+        (curl-failure t code)))
+
+  (define (received-body download)
+    (let ([received (whole-body-buffer download)] [fill (whole-body-fill download)])
+      (cond
+        [(not received) (make-bytevector 0)]
+        [(fx= fill (bytevector-length received)) received]
+        [else (bytevector-truncate! received fill)])))
 
   (define (curl-failure t code)
     (let ([detail (c-string->string (transfer-error-buffer t))])
@@ -640,6 +660,19 @@
         [(upload) (pump-upload! t) (loop)]
         [else (loop)])))
 
+  ;; The transfer may fail before the error's body ends, and the status is
+  ;; still the failure to report.
+  (define (error-body port)
+    (let-values ([(out extract) (open-bytevector-output-port)])
+      (let loop ([left error-body-limit])
+        (let ([bytes (and (fx> left 0)
+                          (guard (c [(and (http-error? c) (not (http-cancelled? c))) (eof-object)])
+                            (get-bytevector-some port)))])
+          (unless (or (not bytes) (eof-object? bytes))
+            (put-bytevector out bytes 0 (fxmin left (bytevector-length bytes)))
+            (loop (fx- left (bytevector-length bytes))))))
+      (extract)))
+
   (define (raise-failure t)
     (let ([outcome (with-mutex (transfer-mutex t) (transfer-outcome t))])
       (when (condition? outcome) (raise outcome))))
@@ -855,18 +888,11 @@
              (start-transfer! t headers body)
              (await t transfer-outcome)
              (raise-failure t)
-             (let* ([head (response-head t)]
-                    [download (transfer-download t)]
-                    [received (whole-body-buffer download)]
-                    [fill (whole-body-fill download)])
+             (let ([head (response-head t)])
                (release! t)
                (let ([response
                       (make-http-response (http-response-status head) (http-response-headers head)
-                        (cond
-                          [(not received) (make-bytevector 0)]
-                          [(fx= fill (bytevector-length received)) received]
-                          [else (bytevector-truncate! received fill)])
-                        (http-response-url head))])
+                        (received-body (transfer-download t)) (http-response-url head))])
                  (when (failed-status? t (http-response-status response))
                    (raise (status-failure t response)))
                  response)))
@@ -899,8 +925,7 @@
                  (raise (status-failure t
                           (make-http-response (http-response-status head)
                             (http-response-headers head)
-                            (let ([bytes (get-bytevector-n port error-body-limit)])
-                              (if (eof-object? bytes) (make-bytevector 0) bytes))
+                            (error-body port)
                             (http-response-url head)))))
                (receiver head port)))
            (lambda () (close-port port))))])))

@@ -66,7 +66,7 @@ $(CURL_BUILD)/codes.h: $(CURL_SOURCE)/include/curl/curl.h
 
 build/gen/libcurl/layout.sls: src/libcurl/layout.c $(CURL_BUILD)/codes.h $(CURL_LIBRARY)
 	@mkdir -p build/gen/libcurl
-	cc -std=c11 -I$(CURL_SOURCE)/include -I$(CURL_BUILD) -DCURL_SHARED_OBJECT='"$(abspath $(CURL_LIBRARY))"' -o $(CURL_BUILD)/layout src/libcurl/layout.c
+	$(CC) -std=c11 -I$(CURL_SOURCE)/include -I$(CURL_BUILD) -DCURL_SHARED_OBJECT='"$(abspath $(CURL_LIBRARY))"' -o $(CURL_BUILD)/layout src/libcurl/layout.c
 	$(CURL_BUILD)/layout > $@.new && mv $@.new $@
 
 test: $(TESTS:%=run/%)
