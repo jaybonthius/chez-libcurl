@@ -24,10 +24,17 @@
   (define memcpy-to-c
     (foreign-procedure "memcpy" (uptr ftype-scheme-object-pointer size_t) uptr))
 
+  (define strict-utf-8 (make-transcoder (utf-8-codec) (eol-style none) (error-handling-mode raise)))
+  (define latin-1 (make-transcoder (latin-1-codec) (eol-style none)))
+
+  ;; libcurl passes on the bytes a server sent, which need not be UTF-8.
+  ;; Read as Latin-1, bytes that are not keep their values, where UTF-8's
+  ;; replacement character would lose them.
   (define (c-string->string address)
     (let* ([n (c-strlen address)] [bv (make-bytevector n)])
       (memcpy-from-c (make-ftype-scheme-object-pointer bv 0) address n)
-      (utf8->string bv)))
+      (guard (c [(i/o-decoding-error? c) (bytevector->string bv latin-1)])
+        (bytevector->string bv strict-utf-8))))
 
   ;; Chez looks a name given to foreign-procedure up in every object loaded,
   ;; where another libcurl may answer first; libcurl's functions are found

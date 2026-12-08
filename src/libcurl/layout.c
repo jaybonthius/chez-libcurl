@@ -86,6 +86,8 @@ int main(void)
     CONSTANT("curlopt-post", CURLOPT_POST);
     CONSTANT("curlopt-postfieldsize-large", CURLOPT_POSTFIELDSIZE_LARGE);
     CONSTANT("curlopt-copypostfields", CURLOPT_COPYPOSTFIELDS);
+    CONSTANT("curlopt-upload", CURLOPT_UPLOAD);
+    CONSTANT("curlopt-infilesize-large", CURLOPT_INFILESIZE_LARGE);
     CONSTANT("curlopt-followlocation", CURLOPT_FOLLOWLOCATION);
     CONSTANT("curlfollow-obeycode", CURLFOLLOW_OBEYCODE);
     CONSTANT("curlopt-maxredirs", CURLOPT_MAXREDIRS);
@@ -101,6 +103,9 @@ int main(void)
     CONSTANT("curlinfo-response-code", CURLINFO_RESPONSE_CODE);
     CONSTANT("curlinfo-effective-url", CURLINFO_EFFECTIVE_URL);
     CONSTANT("curlinfo-content-length-download-t", CURLINFO_CONTENT_LENGTH_DOWNLOAD_T);
+    CONSTANT("curlinfo-size-upload-t", CURLINFO_SIZE_UPLOAD_T);
+    CONSTANT("curlinfo-size-download-t", CURLINFO_SIZE_DOWNLOAD_T);
+    CONSTANT("curlinfo-header-size", CURLINFO_HEADER_SIZE);
     CONSTANT("curlh-header", CURLH_HEADER);
     CONSTANT("curlhe-ok", CURLHE_OK);
 

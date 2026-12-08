@@ -179,20 +179,21 @@
   ;; caller's thread sets the handle up and, once start! has handed it off,
   ;; the loop thread alone uses it, until it frees it or settles the
   ;; transfer as owned, which hands it back. handed-off? is the caller's;
-  ;; paused, head-delivered?, callback-failure, last-activity and a whole
-  ;; body are the loop thread's until the hand-back; response, outcome, a
-  ;; streamed body and the upload are shared, under the transfer's mutex.
+  ;; paused, head-delivered?, callback-failure, last-activity, bytes-moved
+  ;; and a whole body are the loop thread's until the hand-back; response,
+  ;; outcome, a streamed body and the upload are shared, under the
+  ;; transfer's mutex.
   (define-record-type transfer
     (nongenerative) (sealed #t)
     (fields who client method url options download upload mutex condition
             (mutable easy) (mutable slist) (mutable error-buffer) (mutable handed-off?)
             (mutable paused) (mutable head-delivered?) (mutable callback-failure)
-            (mutable last-activity) (mutable response) (mutable outcome))
+            (mutable last-activity) (mutable bytes-moved) (mutable response) (mutable outcome))
     (protocol
       (lambda (new)
         (lambda (who client method url options download upload)
           (new who client method url options download upload (make-mutex) (make-condition)
-               0 0 0 #f 0 #f #f 0 #f #f)))))
+               0 0 0 #f 0 #f #f 0 '() #f #f)))))
 
   (define (streaming? t) (queue? (transfer-download t)))
 
@@ -288,6 +289,15 @@
             (curl-multi-poll multi 0 0 (if (fx= 0 (http-client-idlers client)) 1000 (end-idle! client)) 0))
           (loop)))))
 
+  ;; A bytevector body is sent, and a redirect's head received on a
+  ;; whole-body request, with no callback to see it, so libcurl's counts of
+  ;; the bytes moved are read for activity too.
+  (define (bytes-moved t)
+    (let ([easy (transfer-easy t)])
+      (list (getinfo-integer easy curlinfo-size-upload-t)
+            (getinfo-integer easy curlinfo-size-download-t)
+            (getinfo-integer easy curlinfo-header-size))))
+
   ;; libcurl's low-speed limit averages over several seconds, so a stream
   ;; that went quiet after a burst would pass it for longer than its idle
   ;; timeout.
@@ -296,11 +306,17 @@
       (fold-left
         (lambda (wait t)
           (let ([idle (options-idle-timeout (transfer-options t))])
+            (when idle
+              (let ([moved (bytes-moved t)])
+                (unless (equal? moved (transfer-bytes-moved t))
+                  (transfer-bytes-moved-set! t moved)
+                  (transfer-last-activity-set! t now))))
             (cond
               [(or (not idle) (fxlogtest (transfer-paused t) curlpause-recv)) wait]
               [(fx>= (fx- now (transfer-last-activity t)) idle)
-               (end! t (failure make-http-timeout (transfer-who t) (transfer-url t) #f
-                         (format "no data for ~a ms" idle)))
+               (end! t (transfer-failure t
+                         (failure make-http-timeout (transfer-who t) (transfer-url t) #f
+                           (format "no data for ~a ms" idle))))
                wait]
               [else (fxmin wait (fx- idle (fx- now (transfer-last-activity t))))])))
         1000
@@ -341,16 +357,17 @@
                 [code (foreign-ref 'int message curlmsg-result)])
             (when t
               (cond
-                [(not (= code curle-ok)) (end! t (transfer-failure t code))]
+                [(not (= code curle-ok)) (end! t (transfer-failure t (curl-failure t code)))]
                 [(streaming? t) (deliver-head! t) (end! t 'done)]
                 [else (hand-back! t)]))))
         (complete-finished! client count))))
 
   ;; libcurl can end a transfer between an error status's head and its
-  ;; body, as its range check does when an error answers a resume; with
-  ;; fail-on-error the status is the failure, as curl --fail reports it. A
-  ;; stream's caller has the head, and reads what body came itself.
-  (define (transfer-failure t code)
+  ;; body, as its range check does when an error answers a resume, and an
+  ;; idle timeout can end it there too; with fail-on-error the status is the
+  ;; failure, as curl --fail reports it. A stream's caller has the head, and
+  ;; reads what body came itself.
+  (define (transfer-failure t otherwise)
     (or (transfer-callback-failure t)
         (and (not (streaming? t))
              (let ([head (response-head t)])
@@ -358,7 +375,7 @@
                     (status-failure t
                       (make-http-response (http-response-status head) (http-response-headers head)
                         (received-body (transfer-download t)) (http-response-url head))))))
-        (curl-failure t code)))
+        otherwise))
 
   (define (received-body download)
     (let ([received (whole-body-buffer download)] [fill (whole-body-fill download)])
@@ -677,6 +694,10 @@
     (let ([outcome (with-mutex (transfer-mutex t) (transfer-outcome t))])
       (when (condition? outcome) (raise outcome))))
 
+  ;; libcurl sends no range for an offset of 0.
+  (define (resuming? options)
+    (let ([from (options-resume-from options)]) (and from (> from 0))))
+
   ;; A 416 answering a resumed GET means the download was already complete,
   ;; as libcurl and curl --fail treat it.
   (define (failed-status? t status)
@@ -684,7 +705,7 @@
       (and (options-fail-on-error options)
            (>= status 400)
            (not (and (= status 416)
-                     (options-resume-from options)
+                     (resuming? options)
                      (string=? (transfer-method t) "GET"))))))
 
   (define (status-failure t response)
@@ -761,9 +782,10 @@
       (and header (cdr header))))
 
   ;; libcurl sends a header given an empty value only when it ends in a
-  ;; semicolon; "name:" removes the header instead.
+  ;; semicolon; "name:", or a name with only whitespace after the colon,
+  ;; removes the header instead.
   (define (header-line name value)
-    (if (string=? value "")
+    (if (for-all (lambda (c) (memv c '(#\space #\tab))) (string->list value))
         (string-append name ";")
         (string-append name ": " value)))
 
@@ -772,10 +794,18 @@
         (merge-options options (http-client-options client))
         (http-client-options client)))
 
+  (define (sends-body? method body)
+    (or body (member method '("POST" "PUT" "PATCH"))))
+
+  ;; libcurl refuses a resumed upload only when the transfer starts, as an
+  ;; I/O error.
   (define (new-transfer who client method url body options streaming?)
-    (make-transfer who client method url (resolve-options client options)
-      (if streaming? (make-queue) (make-whole-body))
-      (and (port? body) (make-upload body))))
+    (let ([options (resolve-options client options)])
+      (when (and (resuming? options) (sends-body? method body))
+        (assertion-violationf who "a ~a request sends a body, so it cannot resume" method))
+      (make-transfer who client method url options
+        (if streaming? (make-queue) (make-whole-body))
+        (and (port? body) (make-upload body)))))
 
   ;; A stop between an allocation and its recording would leak what was
   ;; allocated, so interrupts wait until both are done.
@@ -805,8 +835,7 @@
           [else (setopt-integer easy option value)])))
     (define (pointer-option! option address)
       (check! option (setopt-pointer easy option address)))
-    (let ([client (transfer-client t)]
-          [posting? (or body (member method '("POST" "PUT" "PATCH")))])
+    (let ([client (transfer-client t)] [posting? (sends-body? method body)])
       (option! curlopt-url (transfer-url t))
       (option! curlopt-nosignal 1)
       ;; Pieces of 64 KB, against libcurl's 16 KB, make a quarter of the
@@ -828,19 +857,25 @@
         [(string=? method "GET") (when body (option! curlopt-customrequest "GET"))]
         [(string=? method "POST") (void)]
         [else (option! curlopt-customrequest method)])
-      (when posting?
-        (option! curlopt-post 1)
-        (cond
-          [(port? body)
-           (pointer-option! curlopt-readfunction (http-client-read-entry client))
-           (pointer-option! curlopt-readdata easy)
-           (option! curlopt-postfieldsize-large
-             (let ([length (header-value headers "content-length")])
-               (if length (string->number length 10) -1)))]
-          [else
-           (let ([bytes (or body (make-bytevector 0))])
-             (option! curlopt-postfieldsize-large (bytevector-length bytes))
-             (option! curlopt-copypostfields bytes))]))
+      (cond
+        ;; As a POST, 301 and 302 would turn it into a GET; as an upload of
+        ;; nothing it keeps its method and still sends its length, 0.
+        [(and (not body) (member method '("PUT" "PATCH")))
+         (option! curlopt-upload 1)
+         (option! curlopt-infilesize-large 0)]
+        [posting?
+         (option! curlopt-post 1)
+         (cond
+           [(port? body)
+            (pointer-option! curlopt-readfunction (http-client-read-entry client))
+            (pointer-option! curlopt-readdata easy)
+            (option! curlopt-postfieldsize-large
+              (let ([length (header-value headers "content-length")])
+                (if length (string->number length 10) -1)))]
+           [else
+            (let ([bytes (or body (make-bytevector 0))])
+              (option! curlopt-postfieldsize-large (bytevector-length bytes))
+              (option! curlopt-copypostfields bytes))])])
       (cond
         [(fx= 0 (options-max-redirects options)) (option! curlopt-followlocation 0)]
         [else

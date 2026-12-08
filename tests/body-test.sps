@@ -56,6 +56,28 @@
                        (http-options [resume-from 5] [fail-on-error #t])
                        (lambda (r p) 'received)))))))
 
+(test "a request that sends a body cannot resume"
+  (let ([options (http-options [resume-from 5])])
+    (for-each
+      (lambda (method body)
+        (check-raises assertion-violation?
+          (http-request client method (url "/echo") '() body options))
+        (check-raises assertion-violation?
+          (call-with-http-response client method (url "/echo") '() body options
+            (lambda (r port) 'received))))
+      '("POST" "POST" "GET" "PUT" "PATCH" "DELETE")
+      (list (string->utf8 "data") #f (string->utf8 "data") #f #f (string->utf8 "data")))))
+
+(test "resume-from 0 is no resume, so a 416 fails with fail-on-error"
+  (check-equal? #f
+    (http-response-header
+      (http-request client "GET" (url "/echo") '() #f (http-options [resume-from 0]))
+      "x-request-range"))
+  (check (http-status-error?
+           (guard (c [#t c])
+             (http-request client "GET" (url "/status/416") '() #f
+               (http-options [resume-from 0] [fail-on-error #t]))))))
+
 (test "resuming from a server without ranges fails"
   (check (http-error?
            (guard (c [#t c])

@@ -1,4 +1,4 @@
-(import (chezscheme) (test) (libcurl) (origin))
+(import (chezscheme) (test) (libcurl) (origin) (raw-origin))
 
 (define base 18700)
 (define server (start-origin base))
@@ -50,6 +50,31 @@
   (let ([r (http-request client "POST" (url "/echo") '(("content-type" . "application/json"))
              (string->utf8 "{}"))])
     (check-equal? "application/json" (http-response-header r "x-request-content-type"))))
+
+(test "a request header whose value is only spaces and tabs is sent empty"
+  (let ([r (http-request client "GET" (url "/echo") '(("x-spaces" . "   ") ("x-tabs" . " \t ")))])
+    (check-equal? "" (http-response-header r "x-request-x-spaces"))
+    (check-equal? "" (http-response-header r "x-request-x-tabs"))))
+
+(define (bytes-append . parts)
+  (let-values ([(out extract) (open-bytevector-output-port)])
+    (for-each (lambda (p) (put-bytevector out p)) parts)
+    (extract)))
+
+(define raw-server
+  (start-raw-origin (+ base 5)
+    (lambda (fd)
+      (read-request-head fd)
+      (write-all! fd
+        (bytes-append
+          (string->utf8 "HTTP/1.1 200 OK\r\nContent-Disposition: attachment; filename=\"caf")
+          (bytevector #xe9)
+          (string->utf8 ".txt\"\r\nX-Utf-8: caf\xe9;\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))))))
+
+(test "a header value is read as UTF-8, or as Latin-1 when it is not UTF-8"
+  (let ([r (http-request client "GET" (format "http://127.0.0.1:~a/" (+ base 5)))])
+    (check-equal? "attachment; filename=\"caf\xe9;.txt\"" (http-response-header r "content-disposition"))
+    (check-equal? "caf\xe9;" (http-response-header r "x-utf-8"))))
 
 (test "response headers keep their order and repeats"
   (let ([r (http-request client "GET" (url "/echo") '(("x-a" . "1")))])
@@ -141,4 +166,5 @@
   (check-raises assertion-violation? (http-request client "GET" (url "/hello")))
   (http-client-close! client))
 
+(raw-origin-stop! raw-server)
 (origin-stop! server)

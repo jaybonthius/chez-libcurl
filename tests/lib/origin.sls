@@ -112,6 +112,18 @@
     (sleep-ms (query-number request "ms" 1000))
     (response 200 '() "slow\n"))
 
+  (define (slow-redirect request)
+    (let ([n (path-number request "/slow-redirect/")])
+      (sleep-ms 300)
+      (if (= n 0)
+          (response 200 '() "redirected\n")
+          (response 302 (list (cons "location" (format "/slow-redirect/~a" (- n 1)))) ""))))
+
+  (define (error-stall request)
+    (let ([stream (make-stream)])
+      (stream-send! stream "partial error")
+      (stream-response 500 '(("content-type" . "text/plain")) stream)))
+
   (define (no-range request)
     (response 200 '() "0123456789"))
 
@@ -146,6 +158,8 @@
                       (route "/late-error" (loop-handler late-error))
                       (route "/late" (loop-handler late))
                       (route "/redirect-late" (loop-handler (lambda (r) (response 302 '(("location" . "/late?ms=500")) ""))))
+                      (route "/slow-redirect/" (handler slow-redirect))
+                      (route "/error-stall" (loop-handler error-stall))
                       (route "/no-range" (loop-handler no-range))
                       (route "/gzip" (loop-handler text) (compress (encodings gzip)))
                       (route "/br" (loop-handler text) (compress (encodings br)))

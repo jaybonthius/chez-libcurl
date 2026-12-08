@@ -1,4 +1,4 @@
-(import (chezscheme) (test) (libcurl) (origin))
+(import (chezscheme) (test) (libcurl) (origin) (raw-origin))
 
 (define base 18730)
 (define server (start-origin base))
@@ -59,6 +59,46 @@
                   [(string=? line "") (loop events)]
                   [else (loop (cons line events))])))))))))
 
+(test "an idle timeout counts the heads of a redirect chain, whole or streamed"
+  (let ([options (http-options [idle-timeout 500])])
+    (check-equal? 200
+      (http-response-status (http-request client "GET" (url "/slow-redirect/4") '() #f options)))
+    (check-equal? 200
+      (call-with-http-response client "GET" (url "/slow-redirect/4") '() #f options
+        (lambda (r port) (get-bytevector-all port) (http-response-status r))))))
+
+(define slow-reader
+  (start-raw-origin (+ base 5)
+    (lambda (fd)
+      (read-body-slowly! fd (request-content-length (read-request-head fd)) (* 256 1024) 10)
+      (write-all! fd (string->utf8 "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")))))
+
+(test "an idle timeout counts the bytes a body sends, from a bytevector or a port"
+  (let ([data (make-bytevector (* 64 1024 1024) 1)]
+        [options (http-options [idle-timeout 1000])]
+        [slow-url (format "http://127.0.0.1:~a/" (+ base 5))])
+    (check-equal? 200 (http-response-status (http-request client "POST" slow-url '() data options)))
+    (check-equal? 200
+      (http-response-status
+        (http-request client "POST" slow-url
+          (list (cons "content-length" (number->string (bytevector-length data))))
+          (open-bytevector-input-port data) options)))))
+
+(test "with fail-on-error, an error status cut short by an idle timeout is the failure, whole or streamed"
+  (define (failure thunk) (guard (c [#t c]) (thunk)))
+  (let ([options (http-options [fail-on-error #t] [idle-timeout 300])])
+    (for-each
+      (lambda (c)
+        (check (http-status-error? c))
+        (when (http-status-error? c)
+          (check-equal? 500 (http-response-status (http-status-error-response c)))
+          (check-equal? (string->utf8 "partial error")
+            (http-response-body (http-status-error-response c)))))
+      (list (failure (lambda () (http-request client "GET" (url "/error-stall") '() #f options)))
+            (failure (lambda ()
+                       (call-with-http-response client "GET" (url "/error-stall") '() #f options
+                         (lambda (r port) 'received))))))))
+
 (test "a request within its timeout"
   (check-equal? 200
     (http-response-status
@@ -117,4 +157,5 @@
     (c-close fd)))
 
 (http-client-close! client)
+(raw-origin-stop! slow-reader)
 (origin-stop! server)

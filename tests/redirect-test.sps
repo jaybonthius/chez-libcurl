@@ -47,10 +47,20 @@
     '("POST" "PUT" "POST" "PATCH")
     '("/temporary" "/temporary" "/permanent" "/permanent")))
 
+(test "301, 302 and 307 keep a PUT or PATCH without a body"
+  (for-each
+    (lambda (path)
+      (for-each
+        (lambda (method)
+          (check-equal? method (http-response-header (http-request client method (url path)) "x-method")))
+        '("PUT" "PATCH")))
+    '("/moved" "/found" "/temporary")))
+
 (test "303 turns a PUT into a GET"
   (check-equal? "GET"
     (http-response-header (http-request client "PUT" (url "/see-other") '() (string->utf8 "x"))
-      "x-method")))
+      "x-method"))
+  (check-equal? "GET" (http-response-header (http-request client "PUT" (url "/see-other")) "x-method")))
 
 (test "a port body is not sent twice"
   (check (http-error?
