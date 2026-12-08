@@ -1,7 +1,6 @@
 #!/bin/sh
-# Writes the tests' certificate authority and the server certificates it
-# signs into this directory. The expired certificate needs openssl ca, the
-# one command of OpenSSL 3.0 that takes explicit validity dates.
+# The expired certificate needs openssl ca, the one command of OpenSSL 3.0
+# that takes explicit validity dates.
 set -eu
 cd "$(dirname "$0")"
 work=$(mktemp -d)
@@ -32,7 +31,6 @@ unique_subject = no
 commonName = supplied
 CONF
 
-# name, subjectAltName, start, end
 server() {
   key "$1-key.pem"
   openssl req -new -key "$1-key.pem" -subj "/CN=$1" -addext "subjectAltName=$2" -out "$work/$1.csr"

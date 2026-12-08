@@ -1,8 +1,8 @@
 (library (libcurl ffi)
   (export
     curl-easy-init curl-easy-cleanup curl-easy-strerror curl-easy-pause curl-easy-nextheader
-    setopt-long setopt-off setopt-pointer setopt-string setopt-bytevector
-    getinfo-long getinfo-off getinfo-string
+    setopt-integer setopt-pointer setopt-string setopt-bytevector
+    getinfo-integer getinfo-string
     curl-slist-append curl-slist-free-all
     curl-multi-init curl-multi-cleanup curl-multi-add-handle curl-multi-remove-handle
     curl-multi-perform curl-multi-poll curl-multi-wakeup curl-multi-info-read
@@ -35,9 +35,9 @@
   (define curl-easy-nextheader
     (foreign-procedure "curl_easy_nextheader" (uptr unsigned-int int uptr) uptr))
 
-  (define setopt-long
-    (foreign-procedure (__varargs_after 2) "curl_easy_setopt" (uptr int long) int))
-  (define setopt-off
+  ;; For long and curl_off_t options alike: both are 64 bits wide, as the
+  ;; layout generator asserts.
+  (define setopt-integer
     (foreign-procedure (__varargs_after 2) "curl_easy_setopt" (uptr int integer-64) int))
   (define setopt-pointer
     (foreign-procedure (__varargs_after 2) "curl_easy_setopt" (uptr int uptr) int))
@@ -55,9 +55,6 @@
     (let ([bv (make-bytevector 8 0)])
       (getinfo easy info bv)
       (bytevector-s64-native-ref bv 0)))
-
-  (define getinfo-long getinfo-integer)
-  (define getinfo-off getinfo-integer)
 
   (define (getinfo-string easy info)
     (let ([bv (make-bytevector 8 0)])

@@ -43,7 +43,7 @@
       (call-with-http-response client "POST" (url "/echo") '() (open-bytevector-input-port data)
         (lambda (r p) (read-all p))))))
 
-(test "a large body read slowly holds no more than the limit"
+(test "a large body read slowly arrives whole"
   (let ([data (make-bytevector (* 20 1024 1024) 9)])
     (call-with-port (open-file-output-port (string-append scratch-directory "/files/large.bin")
                       (file-options no-fail))

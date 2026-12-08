@@ -6,8 +6,8 @@
 (define (url path) (origin-url base 'http path))
 (define tls (http-options [ca-file "tests/tls/ca.pem"]))
 
-;; Bytes the C heap has handed out and not had back: libcurl, OpenSSL and
-;; H2O allocate there.
+;; libcurl, OpenSSL and H2O allocate from the C heap, which Chez's own
+;; accounting does not see.
 (define malloc-in-use
   (if (memq (machine-type) '(ta6osx tarm64osx a6osx arm64osx))
       (let ()
@@ -46,9 +46,6 @@
                   (file-options no-fail))
   (lambda (port) (put-bytevector port (make-bytevector (* 1024 1024) 5))))
 
-;; Every way a request can end: whole and streamed bodies, bytevector and
-;; port uploads, a stream left early, an error status, a refused
-;; connection, a cancellation, redirects, decompression and TLS.
 (define requests
   (vector
     (lambda (i) (http-request client "GET" (url "/hello")))

@@ -18,7 +18,7 @@ _Static_assert(sizeof(curl_off_t) == 8, "curl_off_t");
 static const char *names[] = {
     "curl-shared-object", "curl-version-number", "curlversion-now",
     "curl-global-default",
-    "curle-ok", "curle-write-error", "curle-read-error", "curle-operation-timedout",
+    "curle-ok", "curle-operation-timedout",
     "curl-error-size",
     "curlm-ok", "curlmsg-done",
     "curl-writefunc-pause", "curl-writefunc-error", "curl-readfunc-pause", "curl-readfunc-abort",
@@ -29,11 +29,11 @@ static const char *names[] = {
     "curlopt-postfieldsize-large", "curlopt-copypostfields",
     "curlopt-followlocation", "curlfollow-obeycode", "curlopt-maxredirs",
     "curlopt-connecttimeout-ms", "curlopt-timeout-ms", "curlopt-resume-from-large",
-    "curlopt-accept-encoding", "curlopt-http-content-decoding",
+    "curlopt-accept-encoding",
     "curlopt-cainfo", "curlopt-capath", "curlopt-cookiefile",
-    "curlopt-suppress-connect-headers", "curlopt-buffersize",
+    "curlopt-buffersize",
     "curlinfo-response-code", "curlinfo-effective-url", "curlinfo-content-length-download-t",
-    "curlh-header", "curlhe-ok",
+    "curlh-header",
     "curlmsg-msg", "curlmsg-easy-handle", "curlmsg-result",
     "curl-header-name", "curl-header-value",
     "version-info-version-num",
@@ -52,8 +52,6 @@ int main(void)
     CONSTANT("curl-global-default", CURL_GLOBAL_DEFAULT);
 
     CONSTANT("curle-ok", CURLE_OK);
-    CONSTANT("curle-write-error", CURLE_WRITE_ERROR);
-    CONSTANT("curle-read-error", CURLE_READ_ERROR);
     CONSTANT("curle-operation-timedout", CURLE_OPERATION_TIMEDOUT);
     CONSTANT("curl-error-size", CURL_ERROR_SIZE);
     CONSTANT("curlm-ok", CURLM_OK);
@@ -85,17 +83,14 @@ int main(void)
     CONSTANT("curlopt-timeout-ms", CURLOPT_TIMEOUT_MS);
     CONSTANT("curlopt-resume-from-large", CURLOPT_RESUME_FROM_LARGE);
     CONSTANT("curlopt-accept-encoding", CURLOPT_ACCEPT_ENCODING);
-    CONSTANT("curlopt-http-content-decoding", CURLOPT_HTTP_CONTENT_DECODING);
     CONSTANT("curlopt-cainfo", CURLOPT_CAINFO);
     CONSTANT("curlopt-capath", CURLOPT_CAPATH);
     CONSTANT("curlopt-cookiefile", CURLOPT_COOKIEFILE);
-    CONSTANT("curlopt-suppress-connect-headers", CURLOPT_SUPPRESS_CONNECT_HEADERS);
     CONSTANT("curlopt-buffersize", CURLOPT_BUFFERSIZE);
     CONSTANT("curlinfo-response-code", CURLINFO_RESPONSE_CODE);
     CONSTANT("curlinfo-effective-url", CURLINFO_EFFECTIVE_URL);
     CONSTANT("curlinfo-content-length-download-t", CURLINFO_CONTENT_LENGTH_DOWNLOAD_T);
     CONSTANT("curlh-header", CURLH_HEADER);
-    CONSTANT("curlhe-ok", CURLHE_OK);
 
     _Static_assert(sizeof(CURLMSG) == 4, "CURLMSG");
     _Static_assert(sizeof(CURLcode) == 4, "CURLcode");

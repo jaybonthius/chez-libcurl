@@ -2,9 +2,6 @@
   (export start-origin origin-stop! origin-url scratch-directory compressible-text sleep-ms now-ms)
   (import (chezscheme) (h2o))
 
-  ;; base is the plain HTTP port; the next four serve TLS with a certificate
-  ;; for localhost, one for another name, an expired one and one for
-  ;; 127.0.0.1.
   (define (origin-url base kind path)
     (case kind
       [(http) (format "http://127.0.0.1:~a~a" base path)]

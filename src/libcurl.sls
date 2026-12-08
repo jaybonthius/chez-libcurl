@@ -40,8 +40,8 @@
     (fields connect-timeout timeout max-redirects fail-on-error resume-from decompress ca-file
             canceller))
 
-  (define (milliseconds? x) (and (integer? x) (exact? x) (> x 0)))
-  (define (count? x) (and (integer? x) (exact? x) (>= x 0)))
+  (define (milliseconds? x) (and (fixnum? x) (fx> x 0)))
+  (define (count? x) (and (fixnum? x) (fx>= x 0)))
   (define (text? x) (and (string? x) (not (string-index x #\nul))))
 
   (define (string-index s c)
@@ -117,13 +117,15 @@
             (mutable write-entry) (mutable read-entry) (mutable callables)
             transfers))
 
-  ;; A transfer's easy handle is set up on the caller's thread, then owned by
-  ;; the loop thread, which alone calls libcurl with it and frees it. Fields
-  ;; marked shared are read and written under the transfer's mutex.
+  ;; libcurl forbids using an easy handle from two threads at once. The
+  ;; caller's thread sets the handle up and, once start! has handed it off,
+  ;; the loop thread alone uses and frees it. handed-off? is the caller's;
+  ;; buffer, fill, paused and callback-failure are the loop thread's; the
+  ;; fields after them are shared, under the transfer's mutex.
   (define-record-type transfer
     (nongenerative) (sealed #t)
-    (fields who client easy url streaming? upload canceller fail-on-error?
-            (mutable slist) (mutable error-buffer)
+    (fields who client url streaming? upload canceller fail-on-error?
+            (mutable easy) (mutable slist) (mutable error-buffer) (mutable handed-off?)
             mutex condition
             (mutable buffer) (mutable fill) (mutable paused) (mutable callback-failure)
             (mutable response)
@@ -134,15 +136,15 @@
             (mutable upload-queued) (mutable upload-done?) (mutable send-stalled?))
     (protocol
       (lambda (new)
-        (lambda (who client easy url streaming? upload canceller fail-on-error?)
-          (new who client easy url streaming? upload canceller fail-on-error? 0 0
+        (lambda (who client url streaming? upload canceller fail-on-error?)
+          (new who client url streaming? upload canceller fail-on-error? 0 0 0 #f
                (make-mutex) (make-condition)
                #f 0 0 #f #f #f '() '() 0 0 #f '() '() 0 0 #f #f)))))
 
   (define receive-limit (* 1024 1024))
   (define upload-limit (* 256 1024))
-  ;; A whole body is allocated once from its Content-Length, up to this
-  ;; size, so that a server that claims more than it sends costs no more.
+  ;; A whole body's buffer is sized once from its Content-Length, but no
+  ;; larger than this, so that a false length costs at most this much.
   (define initial-body-limit (* 256 1024 1024))
 
   (define (check-client who client)
@@ -200,10 +202,10 @@
            [fault (guard (c [#t c])
                     (let loop ()
                       (run-posted! client)
-                      (curl-multi-perform multi count)
+                      (check-multi 'curl_multi_perform (curl-multi-perform multi count))
                       (complete-finished! client count)
                       (unless (closing? client)
-                        (curl-multi-poll multi 0 0 1000 0)
+                        (check-multi 'curl_multi_poll (curl-multi-poll multi 0 0 1000 0))
                         (loop)))
                     #f)])
       (with-mutex (http-client-mutex client) (http-client-state-set! client 'closing))
@@ -220,6 +222,9 @@
       (with-mutex (http-client-mutex client)
         (http-client-state-set! client 'closed)
         (condition-broadcast (http-client-condition client)))))
+
+  (define (check-multi name code)
+    (unless (= code curlm-ok) (errorf 'libcurl "~a failed with ~a" name code)))
 
   (define (complete-finished! client count)
     (let ([message (curl-multi-info-read (http-client-multi client) count)])
@@ -262,23 +267,27 @@
     (curl-easy-cleanup (transfer-easy t))
     (curl-slist-free-all (transfer-slist t))
     (foreign-free (transfer-error-buffer t))
+    (transfer-easy-set! t 0)
     (transfer-slist-set! t 0)
     (transfer-error-buffer-set! t 0))
 
+  (define (add! t)
+    (cond
+      [(with-mutex (transfer-mutex t) (transfer-outcome t)) (release! t)]
+      [else
+       (hashtable-set! (http-client-transfers (transfer-client t)) (transfer-easy t) t)
+       (let ([code (curl-multi-add-handle (http-client-multi (transfer-client t)) (transfer-easy t))])
+         (unless (= code curlm-ok)
+           (end! t (failure make-http-error (transfer-who t) (transfer-url t)
+                     (format "libcurl could not add the transfer (~a)" code)))))]))
+
+  ;; Whether the loop thread owns the handle decides who frees it, so a stop
+  ;; must not fall between the hand-off and its recording.
   (define (start! t)
-    (unless (post! (transfer-client t)
-              (lambda ()
-                (cond
-                  [(with-mutex (transfer-mutex t) (transfer-outcome t)) (release! t)]
-                  [else
-                   (hashtable-set! (http-client-transfers (transfer-client t)) (transfer-easy t) t)
-                   (let ([code (curl-multi-add-handle (http-client-multi (transfer-client t))
-                                 (transfer-easy t))])
-                     (unless (= code curlm-ok)
-                       (end! t (failure make-http-error (transfer-who t) (transfer-url t)
-                                 (format "libcurl could not add the transfer (~a)" code)))))])))
-      (release! t)
-      (assertion-violation (transfer-who t) "the client is closed" (transfer-client t))))
+    (unless (with-interrupts-disabled
+              (and (post! (transfer-client t) (lambda () (add! t)))
+                   (begin (transfer-handed-off?-set! t #t) #t)))
+      (assertion-violation (transfer-who t) "the client is closed")))
 
   (define (cancel-transfer! t condition)
     (when (settle! t condition)
@@ -307,21 +316,25 @@
               (http-canceller-transfers-set! canceller
                 (cons t (http-canceller-transfers canceller))))))))
 
+  ;; Runs on the caller's thread as the request's extent ends, however it
+  ;; ends, and may run more than once.
   (define (abandon! t)
     (let ([canceller (transfer-canceller t)])
       (when canceller
         (with-mutex (http-canceller-mutex canceller)
           (http-canceller-transfers-set! canceller
             (remq t (http-canceller-transfers canceller))))))
-    (cancel-transfer! t
-      (failure make-http-cancelled (transfer-who t) (transfer-url t) "the request was abandoned")))
+    (if (transfer-handed-off? t)
+        (cancel-transfer! t
+          (failure make-http-cancelled (transfer-who t) (transfer-url t) "the request was abandoned"))
+        (release! t)))
 
   ;; Runs on the loop thread, while the easy handle still holds the final
   ;; response.
   (define (deliver-head! t)
     (unless (with-mutex (transfer-mutex t) (transfer-response t))
       (let ([easy (transfer-easy t)])
-        (let ([response (make-http-response (getinfo-long easy curlinfo-response-code)
+        (let ([response (make-http-response (getinfo-integer easy curlinfo-response-code)
                           (response-headers easy)
                           #f
                           (or (getinfo-string easy curlinfo-effective-url) (transfer-url t)))])
@@ -394,7 +407,7 @@
          (let ([buffer
                 (cond
                   [(not buffer)
-                   (let ([size (getinfo-off (transfer-easy t) curlinfo-content-length-download-t)])
+                   (let ([size (getinfo-integer (transfer-easy t) curlinfo-content-length-download-t)])
                      (make-bytevector
                        (max n (if (> size 0) (min size initial-body-limit) (* 64 1024)))))]
                   [(> (+ fill n) (bytevector-length buffer))
@@ -435,10 +448,12 @@
     (when (hashtable-contains? (http-client-transfers (transfer-client t)) (transfer-easy t))
       (let ([paused (fxand (transfer-paused t) (fxnot direction))])
         (transfer-paused-set! t paused)
-        (curl-easy-pause (transfer-easy t) paused))))
+        (let ([code (curl-easy-pause (transfer-easy t) paused)])
+          (unless (= code curle-ok)
+            (end! t (or (transfer-callback-failure t) (curl-failure t code))))))))
 
-  ;; Reads the next piece of a port body on the caller's thread, so a slow
-  ;; port never holds up the loop thread's other transfers.
+  ;; On the caller's thread, so that a slow port never holds up the loop
+  ;; thread's other transfers.
   (define (pump-upload! t)
     (let ([piece (get-bytevector-some (transfer-upload t))])
       (when (with-mutex (transfer-mutex t)
@@ -460,7 +475,6 @@
          (not (transfer-upload-done? t))
          (< (transfer-upload-queued t) upload-limit)))
 
-  ;; Waits until ready? holds for the transfer, pumping its upload meanwhile.
   (define (await t ready?)
     (let loop ()
       (case (with-mutex (transfer-mutex t)
@@ -556,37 +570,36 @@
         (string-append name ";")
         (string-append name ": " value)))
 
-  (define (make-transfer! who client method url headers body options streaming?)
-    (let ([easy (curl-easy-init)])
-      (when (= easy 0) (error who "libcurl could not make an easy handle"))
-      (let ([t (make-transfer who client easy url streaming? (and (port? body) body)
-                 (options-canceller options) (options-fail-on-error options))])
-        (transfer-error-buffer-set! t (foreign-alloc curl-error-size))
-        (foreign-set! 'unsigned-8 (transfer-error-buffer t) 0 0)
-        (guard (c [#t (release! t) (raise c)])
-          (configure! t method url headers body options))
-        t)))
+  (define (new-transfer who client url body options streaming?)
+    (make-transfer who client url streaming? (and (port? body) body) (options-canceller options)
+      (options-fail-on-error options)))
+
+  ;; A stop between an allocation and its recording would leak what was
+  ;; allocated, so interrupts wait until both are done.
+  (define (start-transfer! t method url headers body options)
+    (with-interrupts-disabled
+      (transfer-easy-set! t (curl-easy-init))
+      (transfer-error-buffer-set! t (foreign-alloc curl-error-size)))
+    (when (= (transfer-easy t) 0) (error (transfer-who t) "libcurl could not make an easy handle"))
+    (foreign-set! 'unsigned-8 (transfer-error-buffer t) 0 0)
+    (configure! t method url headers body options)
+    (register! t)
+    (start! t))
 
   (define (configure! t method url headers body options)
     (define easy (transfer-easy t))
+    (define (check! option code)
+      (unless (= code curle-ok)
+        (assertion-violationf (transfer-who t) "libcurl refused option ~a: ~a" option
+          (curl-easy-strerror code))))
     (define (option! option value)
-      (let ([code (cond
-                    [(string? value) (setopt-string easy option value)]
-                    [(bytevector? value) (setopt-bytevector easy option value)]
-                    [else (setopt-long easy option value)])])
-        (unless (= code curle-ok)
-          (assertion-violationf (transfer-who t) "libcurl refused option ~a: ~a" option
-            (curl-easy-strerror code)))))
-    (define (set-pointer! option address)
-      (let ([code (setopt-pointer easy option address)])
-        (unless (= code curle-ok)
-          (assertion-violationf (transfer-who t) "libcurl refused option ~a: ~a" option
-            (curl-easy-strerror code)))))
-    (define (set-size! option size)
-      (let ([code (setopt-off easy option size)])
-        (unless (= code curle-ok)
-          (assertion-violationf (transfer-who t) "libcurl refused option ~a: ~a" option
-            (curl-easy-strerror code)))))
+      (check! option
+        (cond
+          [(string? value) (setopt-string easy option value)]
+          [(bytevector? value) (setopt-bytevector easy option value)]
+          [else (setopt-integer easy option value)])))
+    (define (pointer-option! option address)
+      (check! option (setopt-pointer easy option address)))
     (let ([client (transfer-client t)]
           [posting? (or body (member method '("POST" "PUT" "PATCH")))])
       (option! curlopt-url url)
@@ -594,9 +607,9 @@
       ;; Pieces of 64 KB, against libcurl's 16 KB, make a quarter of the
       ;; hand-offs to a thread reading a stream.
       (option! curlopt-buffersize (* 64 1024))
-      (set-pointer! curlopt-errorbuffer (transfer-error-buffer t))
-      (set-pointer! curlopt-writefunction (http-client-write-entry client))
-      (set-pointer! curlopt-writedata easy)
+      (pointer-option! curlopt-errorbuffer (transfer-error-buffer t))
+      (pointer-option! curlopt-writefunction (http-client-write-entry client))
+      (pointer-option! curlopt-writedata easy)
       ;; Cookies set on a redirect reach the next request of the same chain,
       ;; and no further: each transfer starts with an empty store.
       (option! curlopt-cookiefile "")
@@ -609,12 +622,12 @@
         (option! curlopt-post 1)
         (cond
           [(port? body)
-           (set-pointer! curlopt-readfunction (http-client-read-entry client))
-           (set-pointer! curlopt-readdata easy)
-           (set-size! curlopt-postfieldsize-large -1)]
+           (pointer-option! curlopt-readfunction (http-client-read-entry client))
+           (pointer-option! curlopt-readdata easy)
+           (option! curlopt-postfieldsize-large -1)]
           [else
            (let ([bytes (or body (make-bytevector 0))])
-             (set-size! curlopt-postfieldsize-large (bytevector-length bytes))
+             (option! curlopt-postfieldsize-large (bytevector-length bytes))
              (option! curlopt-copypostfields bytes))]))
       (cond
         [(fx= 0 (options-max-redirects options)) (option! curlopt-followlocation 0)]
@@ -624,11 +637,11 @@
       (option! curlopt-connecttimeout-ms (options-connect-timeout options))
       (option! curlopt-timeout-ms (or (options-timeout options) 0))
       (when (options-resume-from options)
-        (set-size! curlopt-resume-from-large (options-resume-from options)))
+        (option! curlopt-resume-from-large (options-resume-from options)))
       (when (options-decompress options) (option! curlopt-accept-encoding ""))
       (when (options-ca-file options)
         (option! curlopt-cainfo (options-ca-file options))
-        (set-pointer! curlopt-capath 0))
+        (pointer-option! curlopt-capath 0))
       (let ([lines (append
                      (map (lambda (h) (header-line (car h) (cdr h))) headers)
                      ;; libcurl would otherwise send a form's content type, and
@@ -640,11 +653,13 @@
                      (if (has-header? headers "expect") '() '("Expect:")))])
         (for-each
           (lambda (line)
-            (let ([slist (curl-slist-append (transfer-slist t) line)])
-              (when (= slist 0) (error (transfer-who t) "libcurl could not add a header"))
-              (transfer-slist-set! t slist)))
+            (when (= 0 (with-interrupts-disabled
+                         (let ([slist (curl-slist-append (transfer-slist t) line)])
+                           (unless (= slist 0) (transfer-slist-set! t slist))
+                           slist)))
+              (error (transfer-who t) "libcurl could not add a header")))
           lines)
-        (set-pointer! curlopt-httpheader (transfer-slist t)))))
+        (pointer-option! curlopt-httpheader (transfer-slist t)))))
 
   (define http-request
     (case-lambda
@@ -654,21 +669,20 @@
        (http-request client method url headers body default-options)]
       [(client method url headers body options)
        (check-request 'http-request client method url headers body options)
-       (let ([t (make-transfer! 'http-request client method url headers body options #f)])
+       (let ([t (new-transfer 'http-request client url body options #f)])
          (dynamic-wind
            void
            (lambda ()
-             (register! t)
-             (start! t)
+             (start-transfer! t method url headers body options)
              (await t transfer-outcome)
              (raise-failure t)
-             (let ([head (transfer-response t)] [body (transfer-buffer t)])
+             (let ([head (transfer-response t)] [received (transfer-buffer t)])
                (check-status t
                  (make-http-response (http-response-status head) (http-response-headers head)
                    (cond
-                     [(not body) (make-bytevector 0)]
-                     [(= (transfer-fill t) (bytevector-length body)) body]
-                     [else (bytevector-truncate! body (transfer-fill t))])
+                     [(not received) (make-bytevector 0)]
+                     [(= (transfer-fill t) (bytevector-length received)) received]
+                     [else (bytevector-truncate! received (transfer-fill t))])
                    (http-response-url head)))))
            (lambda () (abandon! t))))]))
 
@@ -684,16 +698,14 @@
        (check-request 'call-with-http-response client method url headers body options)
        (unless (procedure? receiver)
          (assertion-violationf 'call-with-http-response "~s is not a procedure" receiver))
-       (let* ([t (make-transfer! 'call-with-http-response client method url headers body options
-                   #t)]
+       (let* ([t (new-transfer 'call-with-http-response client url body options #t)]
               [port (make-custom-binary-input-port "http-response-body"
                       (lambda (bv start count) (read-body! t bv start count))
                       #f #f (lambda () (abandon! t)))])
          (dynamic-wind
            void
            (lambda ()
-             (register! t)
-             (start! t)
+             (start-transfer! t method url headers body options)
              (await t (lambda (t) (or (transfer-response t) (transfer-outcome t))))
              (unless (transfer-response t) (raise-failure t))
              (receiver (check-status t (transfer-response t)) port))

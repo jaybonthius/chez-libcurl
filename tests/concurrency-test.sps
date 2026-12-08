@@ -5,8 +5,6 @@
 (define client (make-http-client))
 (define (url path) (origin-url base 'http path))
 
-;; Runs (work i) for i below n on threads of their own and returns the
-;; results in order.
 (define (in-parallel n work)
   (let ([results (make-vector n #f)])
     (for-each thread-join

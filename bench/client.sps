@@ -6,8 +6,9 @@
 (define port (string->number (caddr arguments)))
 
 (define tls (http-options [ca-file "tests/tls/ca.pem"]))
-(define (base-url) (if (not secure?) (format "http://127.0.0.1:~a" port) (format "https://localhost:~a" (+ port 1))))
-(define (options) (if (not secure?) (http-options) tls))
+(define base-url
+  (if secure? (format "https://localhost:~a" (+ port 1)) (format "http://127.0.0.1:~a" port)))
+(define options (if secure? tls (http-options)))
 
 (define clock-gettime (foreign-procedure "clock_gettime" (int u8*) int))
 (define clock-monotonic (if (memq (machine-type) '(ta6osx tarm64osx a6osx arm64osx)) 6 1))
@@ -16,6 +17,8 @@
   (let ([ts (make-bytevector 16)])
     (clock-gettime clock-monotonic ts)
     (+ (* (bytevector-s64-native-ref ts 0) 1000000000) (bytevector-s64-native-ref ts 8))))
+
+(define getpid (foreign-procedure "getpid" () int))
 
 (define (resident-mb)
   (let-values ([(to from errors pid)
@@ -26,8 +29,6 @@
       (close-port from)
       (close-port errors)
       (round (/ kb 1024.)))))
-
-(define getpid (foreign-procedure "getpid" () int))
 
 (define (percentile samples p)
   (let ([v (list->vector (sort < samples))])
@@ -46,13 +47,13 @@
 
 (define (latency client n url headers)
   (do ([i 0 (fx+ i 1)]) ((fx= i (quotient n 10)))
-    (check-ok (http-request client "GET" url headers #f (options))))
+    (check-ok (http-request client "GET" url headers #f options)))
   (let loop ([i 0] [samples '()])
     (if (fx= i n)
         (report (format "median-us=~a" (us (percentile samples .5)))
           (format "p99-us=~a" (us (percentile samples .99))))
         (let* ([start (monotonic-ns)]
-               [r (http-request client "GET" url headers #f (options))]
+               [r (http-request client "GET" url headers #f options)]
                [end (monotonic-ns)])
           (check-ok r)
           (loop (fx+ i 1) (cons (- end start) samples))))))
@@ -76,7 +77,7 @@
 (define big-size (* 100 1024 1024))
 
 (define (big client whole?)
-  (let ([url (string-append (base-url) "/files/big.bin")] [buffer (make-bytevector 65536)])
+  (let ([url (string-append base-url "/files/big.bin")] [buffer (make-bytevector 65536)])
     (let loop ([i 0] [samples '()])
       (if (fx= i 5)
           (let ([median (percentile samples .5)])
@@ -85,8 +86,8 @@
               (format "rss-mb=~a" (resident-mb))))
           (let* ([start (monotonic-ns)]
                  [bytes (if whole?
-                            (bytevector-length (http-response-body (http-request client "GET" url '() #f (options))))
-                            (call-with-http-response client "GET" url '() #f (options)
+                            (bytevector-length (http-response-body (http-request client "GET" url '() #f options)))
+                            (call-with-http-response client "GET" url '() #f options
                               (lambda (r port)
                                 (let count ([total 0])
                                   (let ([n (get-bytevector-some! port buffer 0 65536)])
@@ -95,7 +96,6 @@
             (unless (= bytes big-size) (errorf 'bench "~a bytes" bytes))
             (loop (fx+ i 1) (cons (- end start) samples)))))))
 
-;; Each event's second field is the server's clock when it sent the event.
 (define (event-times text)
   (let loop ([start 0] [times '()])
     (let find ([i start])
@@ -109,9 +109,9 @@
         [else (find (+ i 1))]))))
 
 (define (events client n gap)
-  (let ([url (format "~a/events?n=~a&gap=~a" (base-url) n gap)] [buffer (make-bytevector 65536)])
+  (let ([url (format "~a/events?n=~a&gap=~a" base-url n gap)] [buffer (make-bytevector 65536)])
     (let ([start (monotonic-ns)])
-      (call-with-http-response client "GET" url '() #f (options)
+      (call-with-http-response client "GET" url '() #f options
         (lambda (r port)
           (let loop ([first #f] [pieces 0] [count 0] [delays '()] [pending ""])
             (let ([k (get-bytevector-some! port buffer 0 65536)])
@@ -132,7 +132,7 @@
 ;; Each of n threads makes one request a round; a round's time runs from
 ;; their release to the last answer.
 (define (concurrent client n rounds)
-  (let ([url (string-append (base-url) "/hello")] [mutex (make-mutex)] [started (make-condition)]
+  (let ([url (string-append base-url "/hello")] [mutex (make-mutex)] [started (make-condition)]
         [finished (make-condition)] [round 0] [done 0])
     (for-each
       (lambda (i)
@@ -143,7 +143,7 @@
                          (let wait () (when (= round seen) (condition-wait started mutex) (wait)))
                          round)])
                 (unless (< r 0)
-                  (check-ok (http-request client "GET" url '() #f (options)))
+                  (check-ok (http-request client "GET" url '() #f options))
                   (with-mutex mutex
                     (set! done (+ done 1))
                     (when (= done n) (condition-signal finished)))
@@ -171,9 +171,9 @@
 
 (let ([client (make-http-client)])
   (cond
-    [(string=? mode "latency-reused") (latency client 2000 (string-append (base-url) "/hello") '())]
+    [(string=? mode "latency-reused") (latency client 2000 (string-append base-url "/hello") '())]
     [(string=? mode "latency-reconnect")
-     (latency client 500 (string-append (base-url) "/hello") '(("connection" . "close")))]
+     (latency client 500 (string-append base-url "/hello") '(("connection" . "close")))]
     [(string=? mode "latency-fresh") (fresh-handshakes 500)]
     [(string=? mode "big-whole") (big client #t)]
     [(string=? mode "big-stream") (big client #f)]
