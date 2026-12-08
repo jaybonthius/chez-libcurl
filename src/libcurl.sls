@@ -199,10 +199,11 @@
   (define receive-limit (* 1024 1024))
   (define upload-limit (* 256 1024))
   (define error-body-limit (* 1024 1024))
-  ;; A whole body's buffer is sized from its Content-Length, but first no
-  ;; larger than this and then no more than eight times the buffer it
-  ;; replaces, so that a false length costs a bounded allocation.
-  (define initial-body-limit (* 16 1024 1024))
+  ;; A whole body's buffer is sized once from its Content-Length, as growing
+  ;; it copies the body and holds two buffers at once. A false length costs
+  ;; at most this much before the data shows it false; past it, a buffer
+  ;; grows at most eightfold at a time.
+  (define initial-body-limit (* 256 1024 1024))
 
   (define (check-client who client)
     (unless (http-client? client) (assertion-violationf who "~s is not an HTTP client" client)))
