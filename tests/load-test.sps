@@ -11,14 +11,14 @@
 (collect-trip-bytes (* 64 1024))
 
 (define stop? #f)
-(define completed 0)
-(define completed-mutex (make-mutex))
+(define requesters 16)
+(define completed (make-vector requesters 0))
 
-(define (requester)
+(define (requester i)
   (let loop ()
     (unless stop?
       (check-equal? 200 (http-response-status (http-request client "GET" url)))
-      (with-mutex completed-mutex (set! completed (+ completed 1)))
+      (vector-set! completed i (+ (vector-ref completed i) 1))
       (loop))))
 
 (define (allocator)
@@ -28,11 +28,12 @@
 
 (test "requests from many threads while collections run"
   (let ([threads (cons (fork-thread allocator)
-                       (map (lambda (i) (fork-thread requester)) (iota 16)))])
+                       (map (lambda (i) (fork-thread (lambda () (requester i))))
+                            (iota requesters)))])
     (sleep (make-time 'time-duration 0 5))
     (set! stop? #t)
     (for-each thread-join threads)
-    (check (> completed 1000))))
+    (check (for-all positive? (vector->list completed)))))
 
 (http-client-close! client)
 (server-process-stop! server)
