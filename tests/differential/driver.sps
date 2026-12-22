@@ -30,6 +30,7 @@
     [resume-from (get alist 'resume-from #f)]
     [decompress (get alist 'decompress #t)]
     [ca-file (get alist 'ca-file #f)]
+    [no-proxy (get alist 'no-proxy #f)]
     [canceller canceller]))
 
 (define (body-bytes spec)

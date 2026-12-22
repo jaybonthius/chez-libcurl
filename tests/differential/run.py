@@ -3,8 +3,10 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
+import threading
 import time
 from urllib.parse import quote
 
@@ -62,9 +64,10 @@ def url(path):
     return BASE + path
 
 
-def case(id, url_, mode="whole", method="GET", headers=(), body=None, curl=True, expect=None, **options):
+def case(id, url_, mode="whole", method="GET", headers=(), body=None, curl=True, expect=None, environment=(),
+         **options):
     return dict(id=id, mode=mode, method=method, url=url_, headers=list(headers), body=body,
-                options=options, curl=curl, expect=expect)
+                options=options, curl=curl, expect=expect, environment=dict(environment))
 
 
 def both(id, url_, **kw):
@@ -217,6 +220,49 @@ def tls():
     return out
 
 
+# The proxy answers every request itself, with what it was asked, so a body
+# tells which way the request went and what the proxy saw of it.
+PROXY_PORT = PORT + 9
+
+
+def start_proxy():
+    listener = socket.create_server(("127.0.0.1", PROXY_PORT))
+
+    def serve():
+        while True:
+            c, _ = listener.accept()
+            with c:
+                head = b""
+                while b"\r\n\r\n" not in head:
+                    piece = c.recv(65536)
+                    if not piece:
+                        break
+                    head += piece
+                body = b"proxy: " + b"\n".join(sorted(head.split(b"\r\n")))
+                c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(body) + body)
+    threading.Thread(target=serve, daemon=True).start()
+
+
+def proxies():
+    out = []
+    proxy = "http://127.0.0.1:%d" % PROXY_PORT
+    key = [("Authorization", "Bearer secret")]
+    urls = {"address": BASE + "/echo", "name": "http://localhost:%d/echo" % PORT, "other": "http://vendor.test/echo"}
+    lists = {"unset": None, "all": "*", "empty": "", "address": "127.0.0.1", "network": "127.0.0.0/8",
+             "name": "localhost", "commas": "example.test,127.0.0.1", "spaces": "example.test localhost",
+             "domain": ".test", "port": "127.0.0.1:%d" % PORT, "other": "example.test"}
+    for ename, environment in (("proxy", {"http_proxy": proxy}), ("all", {"ALL_PROXY": proxy}),
+                               ("except", {"http_proxy": proxy, "no_proxy": "127.0.0.1"})):
+        for uname, u in urls.items():
+            for lname, hosts in lists.items():
+                options = {} if hosts is None else dict(no_proxy=hosts)
+                if uname == "other" and lname in ("all", "domain"):
+                    continue
+                out.append(case("proxy-%s-%s-%s" % (ename, uname, lname), u, headers=key, environment=environment,
+                                **options))
+    return out
+
+
 # curl has no idle timeout and no cancellation: these run through the
 # library alone, each with the outcome it must have and the status a whole
 # and a streamed request report; a whole request that fails reports none.
@@ -270,12 +316,25 @@ def scheme_case(c):
                                        scheme_value(c["url"]), headers, body, options)
 
 
+# The environment is the driver's, so the cases of each environment have a
+# driver of their own.
 def run_library(cases):
+    out = {}
+    environments = []
+    for c in cases:
+        if c["environment"] not in environments:
+            environments.append(c["environment"])
+    for e in environments:
+        out.update(run_driver([c for c in cases if c["environment"] == e], e))
+    return out
+
+
+def run_driver(cases, environment):
     with open(os.path.join(OUT, "cases.ss"), "w", encoding="utf-8") as f:
         for c in cases:
             f.write(scheme_case(c) + "\n")
     r = subprocess.run([SCHEME, "--libdirs", LIBDIRS, "--program", os.path.join(HERE, "driver.sps"),
-                        os.path.join(OUT, "cases.ss"), OUT], env=ENVIRONMENT, capture_output=True, text=True)
+                        os.path.join(OUT, "cases.ss"), OUT], env={**ENVIRONMENT, **environment}, capture_output=True, text=True)
     if r.returncode != 0 or r.stderr.strip():
         sys.exit("the driver failed (%d):\n%s" % (r.returncode, r.stderr[-3000:]))
     with open(os.path.join(OUT, "results.ss"), encoding="utf-8") as f:
@@ -340,6 +399,8 @@ def curl_args(c, tag, fail):
         args.append("--compressed")
     if o.get("ca_file"):
         args += ["--cacert", o["ca_file"]]
+    if o.get("no_proxy") is not None:
+        args += ["--noproxy", o["no_proxy"]]
     if o.get("timeout"):
         args += ["--max-time", "%.3f" % (o["timeout"] / 1000)]
     args += ["--connect-timeout", "%.3f" % (o.get("connect_timeout", 30000) / 1000)]
@@ -405,7 +466,7 @@ def run_curl_once(c, fail, tag=""):
         if os.path.exists(p):
             os.remove(p)
     args = curl_args(c, tag, fail)
-    r = subprocess.run(args, env=ENVIRONMENT, capture_output=True, timeout=60)
+    r = subprocess.run(args, env={**ENVIRONMENT, **c["environment"]}, capture_output=True, timeout=60)
     lines = r.stdout.decode("latin-1").split("\n")
     status = int(lines[0]) if lines and lines[0].isdigit() else None
     code = r.returncode
@@ -487,8 +548,9 @@ def check_expected(c, lib):
 def main():
     shutil.rmtree(OUT, ignore_errors=True)
     os.makedirs(OUT)
-    cases = matrix() + redirects() + bodies() + responses() + timeouts() + tls() + library_only()
+    cases = matrix() + redirects() + bodies() + responses() + timeouts() + tls() + proxies() + library_only()
     assert len({c["id"] for c in cases}) == len(cases), "case names repeat"
+    start_proxy()
     server = subprocess.Popen([sys.executable, os.path.join(HERE, "server.py"), str(PORT), CERTIFICATES],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     try:

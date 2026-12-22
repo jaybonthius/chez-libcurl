@@ -47,20 +47,21 @@
   (define-record-type options
     (nongenerative) (sealed #t)
     (fields connect-timeout timeout idle-timeout max-redirects fail-on-error resume-from
-            decompress ca-file canceller))
+            decompress ca-file no-proxy canceller))
 
   ;; An option not given is unset, so that a request's options fall back on
   ;; its client's, and the client's on the defaults.
   (define unset (list 'unset))
 
-  (define default-options (make-options 30000 #f #f 10 #f #f #t #f #f))
+  (define default-options (make-options 30000 #f #f 10 #f #f #t #f #f #f))
 
   (define (merge-options given under)
     (define (pick get) (let ([value (get given)]) (if (eq? value unset) (get under) value)))
     (make-options
       (pick options-connect-timeout) (pick options-timeout) (pick options-idle-timeout)
       (pick options-max-redirects) (pick options-fail-on-error) (pick options-resume-from)
-      (pick options-decompress) (pick options-ca-file) (pick options-canceller)))
+      (pick options-decompress) (pick options-ca-file) (pick options-no-proxy)
+      (pick options-canceller)))
 
   (define (milliseconds? x) (and (fixnum? x) (fx> x 0)))
   (define (count? x) (and (fixnum? x) (fx>= x 0)))
@@ -84,7 +85,7 @@
       [(max-redirects) (valid? (count? value))]
       [(fail-on-error decompress) (valid? (boolean? value))]
       [(resume-from) (valid? (or (not value) (count? value)))]
-      [(ca-file) (valid? (or (not value) (text? value)))]
+      [(ca-file no-proxy) (valid? (or (not value) (text? value)))]
       [(canceller) (valid? (or (not value) (http-canceller? value)))]))
 
   (define (build-options given)
@@ -92,13 +93,13 @@
       (cond [(assq name given) => (lambda (entry) (option-value name (cdr entry)))] [else unset]))
     (make-options (pick 'connect-timeout) (pick 'timeout) (pick 'idle-timeout)
       (pick 'max-redirects) (pick 'fail-on-error) (pick 'resume-from) (pick 'decompress)
-      (pick 'ca-file) (pick 'canceller)))
+      (pick 'ca-file) (pick 'no-proxy) (pick 'canceller)))
 
   (define-syntax http-options
     (lambda (x)
       (define names
         '(connect-timeout timeout idle-timeout max-redirects fail-on-error resume-from decompress
-          ca-file canceller))
+          ca-file no-proxy canceller))
       (define (check-names given)
         (let loop ([given given] [seen '()])
           (unless (null? given)
@@ -889,6 +890,7 @@
       (when (options-ca-file options)
         (option! curlopt-cainfo (options-ca-file options))
         (pointer-option! curlopt-capath 0))
+      (when (options-no-proxy options) (option! curlopt-noproxy (options-no-proxy options)))
       (let ([lines (append
                      (map (lambda (h) (header-line (car h) (cdr h)))
                           (remp (lambda (h) (string-ci=? (car h) "content-length")) headers))

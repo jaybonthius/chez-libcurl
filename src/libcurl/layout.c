@@ -97,6 +97,7 @@ int main(void)
     CONSTANT("curlopt-accept-encoding", CURLOPT_ACCEPT_ENCODING);
     CONSTANT("curlopt-cainfo", CURLOPT_CAINFO);
     CONSTANT("curlopt-capath", CURLOPT_CAPATH);
+    CONSTANT("curlopt-noproxy", CURLOPT_NOPROXY);
     CONSTANT("curlopt-cookiefile", CURLOPT_COOKIEFILE);
     CONSTANT("curlopt-suppress-connect-headers", CURLOPT_SUPPRESS_CONNECT_HEADERS);
     CONSTANT("curlopt-buffersize", CURLOPT_BUFFERSIZE);
